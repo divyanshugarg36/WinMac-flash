@@ -5,6 +5,7 @@ wine=$1
 exe=$2
 pack=$3
 jobs=$4
+title=$5
 log=$(mktemp "$PWD/target/prewarm.XXXXXXXX")
 trap 'printf "\nWINMAC_END %s\n" "$?" >> "$log"' EXIT
 echo "Metal prewarm log: $log" >&2
@@ -23,7 +24,7 @@ if [ "${WINMAC_PREWARM_WINDOW:-1}" != 0 ]; then
         "$window" "$log" "$$" </dev/null >/dev/null 2>&1 &
     fi
 fi
-WINMAC_OFFLINE_PIPELINES=1 "$wine" "$exe" translate --cache --pipelines --jobs "$jobs" "$pack" 2>&1 |
+WINMAC_OFFLINE_PIPELINES=1 "$wine" "$exe" translate --cache --pipelines --jobs "$jobs" "$pack" "$title" 2>&1 |
     tee -a "$log" >&2
 grep -Eq '^containers +[1-9][0-9]* in .*: ([1-9][0-9]* already cached|[0-9]+ already cached, [1-9][0-9]* translated)' "$log" ||
     { echo "No usable shader entries reported for $pack" >&2; exit 1; }

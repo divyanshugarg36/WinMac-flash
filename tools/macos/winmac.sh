@@ -126,7 +126,7 @@ if [ "${1:-}" = run ] && [ "${2:-}" = --execute ] && [ "${WINMAC_GPU:-}" = metal
             pack=$(printf '%s' "$3" | tr '\\' '/')
             pack="${pack%/*}/shaders.rpf"
             echo "Prewarming Metal shaders and pipelines with $jobs workers" >&2
-            bash tools/macos/prewarm-metal.sh "$WINE" "$target_dir/$TARGET/release/winmac.exe" "$pack" "$jobs"
+            bash tools/macos/prewarm-metal.sh "$WINE" "$target_dir/$TARGET/release/winmac.exe" "$pack" "$jobs" "$3"
             [ "$WINMAC_PREWARM" != only ] || exit 0
             ;;
         *) echo "Expected WINMAC_PREWARM=0, 1 or only" >&2; exit 2 ;;

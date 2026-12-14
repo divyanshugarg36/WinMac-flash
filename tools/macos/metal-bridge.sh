@@ -85,9 +85,6 @@ static os_unfair_lock ir_cache_lock = OS_UNFAIR_LOCK_INIT;
 static id<MTLBinaryArchive> binary_archive;
 static NSArray<id<MTLBinaryArchive>> *archive_inputs;
 static BOOL offline_pipelines;
-// Never reserialize a loaded archive after prewarm. Metal can reject an
-// otherwise readable archive when appending a runtime-only variant.
-static BOOL prepared_read_only;
 static _Atomic u64 archive_saved;
 static pthread_rwlock_t archive_lock = PTHREAD_RWLOCK_INITIALIZER;
 static dispatch_queue_t archive_save_queue;
@@ -115,7 +112,10 @@ static void init_cache(void)
     NSString *tag = [NSString stringWithFormat:@"metal-cache-v1-f%d", gpu_family];
     NSString *root = [base stringByAppendingPathComponent:tag];
     ir_cache_dir = [root stringByAppendingPathComponent:@"ir"];
-    archive_path = [root stringByAppendingPathComponent:@"pipelines.metallib"];
+    // Each session checkpoints its own new archive. Never append to or
+    // reserialize a loaded archive, even the legacy pipelines.metallib.
+    NSString *runtime = [NSString stringWithFormat:@"runtime-%@.metallib", [NSUUID UUID].UUIDString];
+    archive_path = [root stringByAppendingPathComponent:runtime];
     NSError *err = nil;
     if (![[NSFileManager defaultManager] createDirectoryAtPath:ir_cache_dir withIntermediateDirectories:YES attributes:nil error:&err]) {
         ir_cache_dir = nil;
@@ -129,25 +129,20 @@ static void init_cache(void)
     // must not overwrite an archive produced by an earlier launch.
     for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:root error:nil]) {
         BOOL main = [name isEqualToString:@"pipelines.metallib"];
-        if (!main && !([name hasPrefix:@"prewarm-"] && [name hasSuffix:@".metallib"])) continue;
+        BOOL batch = [name hasPrefix:@"prewarm-"] || [name hasPrefix:@"runtime-"];
+        if (!main && !(batch && [name hasSuffix:@".metallib"])) continue;
         MTLBinaryArchiveDescriptor *bd = [MTLBinaryArchiveDescriptor new];
         bd.url = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:name]];
         id<MTLBinaryArchive> loaded = [device newBinaryArchiveWithDescriptor:bd error:&err];
         if (loaded) {
             [inputs addObject:loaded];
-            if (!main && !offline_pipelines) prepared_read_only = YES;
-            if (main && !offline_pipelines) binary_archive = loaded;
         } else {
             fprintf(stderr, "winmac_metal: could not open %s: %s\n", name.UTF8String, err.localizedDescription.UTF8String);
         }
     }
-    if (!binary_archive) {
-        binary_archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&err];
-        if (!offline_pipelines && binary_archive) [inputs addObject:binary_archive];
-    }
+    binary_archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&err];
     archive_inputs = [inputs copy];
-    fprintf(stderr, "winmac_metal: %lu Metal archives open%s\n", (unsigned long)inputs.count,
-            prepared_read_only ? " (read only)" : "");
+    fprintf(stderr, "winmac_metal: %lu Metal archives open (read only)\n", (unsigned long)inputs.count);
 }
 
 static _Atomic u64 archive_hits, archive_added, archive_failed;
@@ -167,7 +162,9 @@ static void save_archive_now(void)
     NSError *err = nil;
     BOOL ok = [binary_archive serializeToURL:tmp_url error:&err];
     if (ok) {
-        if (rename(tmp.UTF8String, path.UTF8String) != 0) {
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:tmp error:nil];
+        if (!attrs.fileSize || rename(tmp.UTF8String, path.UTF8String) != 0) {
+            fprintf(stderr, "winmac_metal: could not publish archive %s\n", path.UTF8String);
             atomic_fetch_add(&archive_dirty_count, dirty);
             unlink(tmp.UTF8String);
         } else {
@@ -3177,6 +3174,8 @@ static int use_binary_archive(void)
 {
     static int on = -1;
     if (on < 0) on = !getenv("MTL_SHADER_VALIDATION");
+    // An empty list still enables writes. Metal can ignore FailOnBinaryArchiveMiss
+    // with no archives attached, so only attempt strict lookup with real inputs.
     return on && archive_inputs != nil;
 }
 
@@ -3224,16 +3223,18 @@ static NTSTATUS make_pipeline(void *p)
         if (use_binary_archive()) {
             MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
             cd.computeFunction = function;
-            cd.binaryArchives = archive_inputs;
-            pthread_rwlock_rdlock(&archive_lock);
-            pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-            if (pipeline) atomic_fetch_add(&archive_hits, 1);
-            pthread_rwlock_unlock(&archive_lock);
+            if (archive_inputs.count) {
+                cd.binaryArchives = archive_inputs;
+                pthread_rwlock_rdlock(&archive_lock);
+                pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                pthread_rwlock_unlock(&archive_lock);
+            }
             if (!pipeline) {
                 cd.binaryArchives = nil;
                 pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionNone reflection:nil error:&error];
                 RETRY_COMPILE("compute", pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionNone reflection:nil error:&error]);
-                if (pipeline && !prepared_read_only) {
+                if (pipeline) {
                     pthread_rwlock_wrlock(&archive_lock);
                     BOOL added = [binary_archive addComputePipelineFunctionsWithDescriptor:cd error:nil];
                     if (added) { atomic_fetch_add(&archive_added, 1); mark_archive_dirty(); }
@@ -3381,16 +3382,18 @@ static NTSTATUS make_graphics(void *p)
                     d.vertexDescriptor = v;
                 }
                 if (use_binary_archive()) {
-                    d.binaryArchives = archive_inputs;
-                    pthread_rwlock_rdlock(&archive_lock);
-                    pipeline = [device newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-                    if (pipeline) atomic_fetch_add(&archive_hits, 1);
-                    pthread_rwlock_unlock(&archive_lock);
+                    if (archive_inputs.count) {
+                        d.binaryArchives = archive_inputs;
+                        pthread_rwlock_rdlock(&archive_lock);
+                        pipeline = [device newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                        if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                        pthread_rwlock_unlock(&archive_lock);
+                    }
                     if (!pipeline) {
                         d.binaryArchives = nil;
                         pipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
                         RETRY_COMPILE("render", pipeline = [device newRenderPipelineStateWithDescriptor:d error:&error]);
-                        if (pipeline && !prepared_read_only) {
+                        if (pipeline) {
                             pthread_rwlock_wrlock(&archive_lock);
                             BOOL added = [binary_archive addRenderPipelineFunctionsWithDescriptor:d error:nil];
                             if (added) { atomic_fetch_add(&archive_added, 1); mark_archive_dirty(); }
@@ -3415,16 +3418,18 @@ static NTSTATUS make_graphics(void *p)
                 u64 threads = a->threads[0] * (a->threads[1] ? a->threads[1] : 1) * (a->threads[2] ? a->threads[2] : 1);
                 if (threads) d.maxTotalThreadsPerMeshThreadgroup = threads;
                 if (use_binary_archive()) {
-                    d.binaryArchives = archive_inputs;
-                    pthread_rwlock_rdlock(&archive_lock);
-                    pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-                    if (pipeline) atomic_fetch_add(&archive_hits, 1);
-                    pthread_rwlock_unlock(&archive_lock);
+                    if (archive_inputs.count) {
+                        d.binaryArchives = archive_inputs;
+                        pthread_rwlock_rdlock(&archive_lock);
+                        pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                        if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                        pthread_rwlock_unlock(&archive_lock);
+                    }
                     if (!pipeline) {
                         d.binaryArchives = nil;
                         pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
                         RETRY_COMPILE("mesh", pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error]);
-                        if (pipeline && !prepared_read_only) {
+                        if (pipeline) {
                             pthread_rwlock_wrlock(&archive_lock);
                             BOOL added = [binary_archive addMeshRenderPipelineFunctionsWithDescriptor:d error:nil];
                             if (added) { atomic_fetch_add(&archive_added, 1); mark_archive_dirty(); }
@@ -3453,16 +3458,18 @@ static NTSTATUS make_graphics(void *p)
                 d.rasterSampleCount = a->samples ? a->samples : 1;
                 d.alphaToCoverageEnabled = a->alpha_to_coverage != 0;
                 if (use_binary_archive()) {
-                    d.binaryArchives = archive_inputs;
-                    pthread_rwlock_rdlock(&archive_lock);
-                    pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-                    if (pipeline) atomic_fetch_add(&archive_hits, 1);
-                    pthread_rwlock_unlock(&archive_lock);
+                    if (archive_inputs.count) {
+                        d.binaryArchives = archive_inputs;
+                        pthread_rwlock_rdlock(&archive_lock);
+                        pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                        if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                        pthread_rwlock_unlock(&archive_lock);
+                    }
                     if (!pipeline) {
                         d.binaryArchives = nil;
                         pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
                         RETRY_COMPILE("mesh", pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error]);
-                        if (pipeline && !prepared_read_only) {
+                        if (pipeline) {
                             pthread_rwlock_wrlock(&archive_lock);
                             BOOL added = [binary_archive addMeshRenderPipelineFunctionsWithDescriptor:d error:nil];
                             if (added) { atomic_fetch_add(&archive_added, 1); mark_archive_dirty(); }
