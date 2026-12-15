@@ -34,7 +34,11 @@ progress() {
     done
 }
 
-WINMAC_PREWARM="${WINMAC_PREWARM:-auto}" "$wine" "$exe" translate --cache --jobs "$jobs" "$pack" 2>&1 |
+args=("$pack")
+if [[ ${WINMAC_PREWARM:-auto} == only && -n ${5:-} ]]; then
+    args=(--pipelines "$5" "$pack")
+fi
+WINMAC_PREWARM="${WINMAC_PREWARM:-auto}" "$wine" "$exe" translate --cache --jobs "$jobs" "${args[@]}" 2>&1 |
     tee -a "$log" | progress
 grep -Fq 'Shader pack scan skipped (previously processed).' "$log" && exit 0
 grep -Eq '^containers +[1-9][0-9]* in .*: ([1-9][0-9]* already cached|[0-9]+ already cached, [1-9][0-9]* translated)' "$log" ||

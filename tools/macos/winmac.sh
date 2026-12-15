@@ -141,7 +141,7 @@ if [ "${1:-}" = run ] && [ "${2:-}" = --execute ] && [ "${WINMAC_GPU:-}" = metal
             fi
             if [ "$mode" = auto ] && { [ -n "${WINMAC_METAL_NO_CACHE+x}" ] || [ "${WINMAC_METAL_CACHE:-}" = 0 ]; }; then
                 echo "Skipping shader preparation with caching disabled" >&2
-            elif WINMAC_PREWARM="$mode" bash tools/macos/prewarm-metal.sh "$WINE" "$target_dir/$TARGET/release/winmac.exe" "$pack" "$jobs"; then
+            elif WINMAC_PREWARM="$mode" bash tools/macos/prewarm-metal.sh "$WINE" "$target_dir/$TARGET/release/winmac.exe" "$pack" "$jobs" "$3"; then
                 [ "$mode" != only ] || exit 0
             else
                 status=$?

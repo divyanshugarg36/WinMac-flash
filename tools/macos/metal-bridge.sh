@@ -292,7 +292,8 @@ static void save_archive(int at_exit, u64 generation)
     }
     BOOL ok = [full serializeToURL:[NSURL fileURLWithPath:tmp] error:&err];
     pthread_rwlock_unlock(&archive_lock);
-    if (ok && rename(tmp.UTF8String, path.UTF8String) == 0) {
+    if (ok && [[[NSFileManager defaultManager] attributesOfItemAtPath:tmp error:nil] fileSize] > 0
+        && rename(tmp.UTF8String, path.UTF8String) == 0) {
         atomic_fetch_add(&archive_saved, count);
     } else {
         unlink(tmp.UTF8String);
@@ -1830,6 +1831,14 @@ static int mfx_is_depth_format(MTLPixelFormat f)
         || f == MTLPixelFormatDepth24Unorm_Stencil8;
 }
 
+// Report each missing input once. A menu or a resize can be temporary.
+static void fg_missing(unsigned bit, const char *reason)
+{
+    static _Atomic unsigned seen;
+    if (!(atomic_load(&seen) & bit) && !(atomic_fetch_or(&seen, bit) & bit))
+        fprintf(stderr, "winmac_metal: frame generation makes no frame: %s\n", reason);
+}
+
 static void mfx_fg_init_once(void)
 {
 #if WINMAC_HAVE_MFX_FG
@@ -1841,6 +1850,7 @@ static void mfx_fg_init_once(void)
     }
 #endif
     const char *fg = getenv("WINMAC_METALFX_FG");
+    if (!fg) fg_missing(1, "WINMAC_METALFX_FG unset");
     if (fg && fg[0] && strcmp(fg, "0") != 0 && strcasecmp(fg, "false") != 0 && strcasecmp(fg, "off") != 0) {
         mfx_fg_env = 1;
         if (mfx_fg_ok) {
@@ -2553,6 +2563,9 @@ static NTSTATUS present(void *p)
             NSUInteger snap_w = fg_snap_w, snap_h = fg_snap_h;
             fg_snap_w = 0;
             fg_snap_h = 0;
+            if (!has_snap) fg_missing(2, "no temporal snapshot");
+            else if (!src || !pipeline) fg_missing(4, "missing source or presentation pipeline");
+            else if (!fg_depth_r32f || !fg_motion_snap) fg_missing(8, "missing depth or motion texture");
             if (has_snap && src && pipeline && fg_depth_r32f && fg_motion_snap) {
 #if WINMAC_HAVE_MFX_FG
                 if (@available(macOS 26.0, *)) {
@@ -2562,6 +2575,10 @@ static NTSTATUS present(void *p)
                         src.pixelFormat, MTLPixelFormatR32Float, fg_motion_snap.pixelFormat,
                         MTLPixelFormatInvalid, src.pixelFormat,
                         in_w, in_h, out_w, out_h);
+                    if (!fg) fg_missing(16, "interpolator creation failed");
+                    else if ((fg_depth_r32f.usage & fg.depthTextureUsage) != fg.depthTextureUsage ||
+                             (fg_motion_snap.usage & fg.motionTextureUsage) != fg.motionTextureUsage)
+                        fg_missing(32, "incompatible depth or motion usage");
                     if (fg
                         && (fg_depth_r32f.usage & fg.depthTextureUsage) == fg.depthTextureUsage
                         && (fg_motion_snap.usage & fg.motionTextureUsage) == fg.motionTextureUsage) {
@@ -2572,10 +2589,13 @@ static NTSTATUS present(void *p)
                             && fg_prev_w == (u64)out_w && fg_prev_h == (u64)out_h
                             && fg_prev_fmt == (u64)src.pixelFormat
                             && (fg_prev_usage & (u64)col_u) == (u64)col_u;
+                        if (!prev_matches) fg_missing(64, "seeding history after startup or size change");
+                        else if (!drawable_interp) fg_missing(128, "second drawable unavailable");
                         if (!prev_matches || !drawable_interp) {
                             id<MTLTexture> seed = mfx_ensure_private_tex(
                                 &fg_prev_color, &fg_prev_w, &fg_prev_h, &fg_prev_fmt, &fg_prev_usage,
                                 out_w, out_h, src.pixelFormat, col_u, nil);
+                            if (!seed) fg_missing(256, "history allocation failed");
                             if (seed) {
                                 fg_seed_dst = seed;
                                 fg_seeded_this_frame = 1;
@@ -2595,6 +2615,7 @@ static NTSTATUS present(void *p)
                             id<MTLTexture> out_c = mfx_ensure_private_tex(
                                 &fg_interp_out, &fg_out_w, &fg_out_h, &fg_out_fmt, &fg_out_usage,
                                 out_w, out_h, src.pixelFormat, out_u, fg_retain);
+                            if (!cur_c || !out_c) fg_missing(512, "interpolation texture allocation failed");
                             if (cur_c && out_c) {
                                 os_unfair_lock_lock(&residency_lock);
                                 drain_pending_residency();
@@ -3620,10 +3641,12 @@ static NTSTATUS make_pipeline(void *p)
         if (!pipeline && use_binary_archive()) {
             MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
             cd.computeFunction = function;
-                        pthread_rwlock_rdlock(&archive_lock);
-            cd.binaryArchives = archive_lookup;
-            pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-            if (pipeline) atomic_fetch_add(&archive_hits, 1);
+            pthread_rwlock_rdlock(&archive_lock);
+            if (archive_lookup.count > 1 || archive_batch_count) {
+                cd.binaryArchives = archive_lookup;
+                pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                if (pipeline) atomic_fetch_add(&archive_hits, 1);
+            }
             pthread_rwlock_unlock(&archive_lock);
             if (!pipeline) {
                 cd.binaryArchives = nil;
@@ -3788,10 +3811,12 @@ static NTSTATUS make_graphics(void *p)
                     d.vertexDescriptor = v;
                 }
                 if (use_binary_archive()) {
-                                        pthread_rwlock_rdlock(&archive_lock);
-                    d.binaryArchives = archive_lookup;
-                    pipeline = [device newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-                    if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                    pthread_rwlock_rdlock(&archive_lock);
+                    if (archive_lookup.count > 1 || archive_batch_count) {
+                        d.binaryArchives = archive_lookup;
+                        pipeline = [device newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                        if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                    }
                     pthread_rwlock_unlock(&archive_lock);
                     if (!pipeline) {
                         d.binaryArchives = nil;
@@ -3823,10 +3848,12 @@ static NTSTATUS make_graphics(void *p)
                 u64 threads = a->threads[0] * (a->threads[1] ? a->threads[1] : 1) * (a->threads[2] ? a->threads[2] : 1);
                 if (threads) d.maxTotalThreadsPerMeshThreadgroup = threads;
                 if (use_binary_archive()) {
-                                        pthread_rwlock_rdlock(&archive_lock);
-                    d.binaryArchives = archive_lookup;
-                    pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-                    if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                    pthread_rwlock_rdlock(&archive_lock);
+                    if (archive_lookup.count > 1 || archive_batch_count) {
+                        d.binaryArchives = archive_lookup;
+                        pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                        if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                    }
                     pthread_rwlock_unlock(&archive_lock);
                     if (!pipeline) {
                         d.binaryArchives = nil;
@@ -3862,10 +3889,12 @@ static NTSTATUS make_graphics(void *p)
                 d.rasterSampleCount = a->samples ? a->samples : 1;
                 d.alphaToCoverageEnabled = a->alpha_to_coverage != 0;
                 if (use_binary_archive()) {
-                                        pthread_rwlock_rdlock(&archive_lock);
-                    d.binaryArchives = archive_lookup;
-                    pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-                    if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                    pthread_rwlock_rdlock(&archive_lock);
+                    if (archive_lookup.count > 1 || archive_batch_count) {
+                        d.binaryArchives = archive_lookup;
+                        pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+                        if (pipeline) atomic_fetch_add(&archive_hits, 1);
+                    }
                     pthread_rwlock_unlock(&archive_lock);
                     if (!pipeline) {
                         d.binaryArchives = nil;
@@ -5796,6 +5825,18 @@ static inline void bind_compute_args(id<MTLComputeCommandEncoder> encoder, const
     }
 }
 
+static void protect_depth_submission(id<MTLCommandBuffer> commands)
+{
+    u64 target = atomic_load(&governor_target);
+    if (!target || !detach_on() || device.currentAllocatedSize <= target) return;
+    [commands useResidencySet:residency];
+    static int noted;
+    if (!noted) {
+        noted = 1;
+        fprintf(stderr, "winmac_metal: depth submissions using command buffer residency above governor target\n");
+    }
+}
+
 static NTSTATUS submit(void *p)
 {
     struct submit_args *a = p;
@@ -5971,6 +6012,7 @@ static NTSTATUS submit(void *p)
         // encoded so far is committed ahead of it (its residency committed as at the submit's end), and the rest of
         // the submission goes on in a new command buffer; the queue runs the three in order.
         NSMutableArray *cb_retain = nil;
+        int sync_depth = 0;
 #define FLUSH_PRE_MFX() do { \
             END_COMPUTE END_BLIT END_RENDER \
             os_unfair_lock_lock(&residency_lock); \
@@ -5978,6 +6020,7 @@ static NTSTATUS submit(void *p)
             if (residency_dirty) { [residency commit]; if (keep_ms() || detach_on()) keep_resident(); residency_dirty = 0; } \
             os_unfair_lock_unlock(&residency_lock); \
             id<MTLCommandBuffer> _pre_cb = commands; \
+            if (sync_depth) { protect_depth_submission(_pre_cb); sync_depth = 0; } \
             /* The completion block captures the old dictionary. Never mutate it after commit. */ \
             NSDictionary *pre_notes = enc_notes; \
             if (enc_notes) { enc_notes = [NSMutableDictionary new]; enc_note = nil; } \
@@ -7383,6 +7426,7 @@ static NTSTATUS submit(void *p)
                 if (len != 6) { ok = 0; break; }
                 u64 mode = o[0], w = o[3], h = o[4];
                 if (!o[1] || !o[2] || !w || !h) break;
+                sync_depth = 1;
                 if (mode == 1 || mode == 3 || mode == 5) {
                     // Depth/stencil -> color uint twin: compute read of depth/stencil is valid on Metal.
                     u64 pidx = mode == 1 ? 1 : (mode == 3 ? 2 : 3);
@@ -7762,6 +7806,7 @@ static NTSTATUS submit(void *p)
             commit_took(began, "submit");
         }
         os_unfair_lock_unlock(&residency_lock);
+        if (sync_depth) protect_depth_submission(commands);
         u64 serial = ++last_serial;
         if (scratch_slot >= 0) scratch_serial[scratch_slot] = serial;
         if (tlab_slot >= 0) tlab_serial[tlab_slot] = serial;

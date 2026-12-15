@@ -4,8 +4,8 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 case "${1:-gather}" in
-    gather|shade|both|groups|unroll|ao|ao-cached) export AMBIENT_TEST="${1:-gather}" ;;
-    *) echo "usage: $0 [gather|shade|both|groups|unroll|ao|ao-cached]" >&2; exit 1 ;;
+    gather|shade|both|groups|unroll|ao|ao-cached|profile) export AMBIENT_TEST="${1:-gather}" ;;
+    *) echo "usage: $0 [gather|shade|both|groups|unroll|ao|ao-cached|profile]" >&2; exit 1 ;;
 esac
 mkdir -p target/metal
 {
@@ -49,9 +49,11 @@ int main(void) {
         const char *test = getenv("AMBIENT_TEST");
         BOOL groups = strcmp(test, "groups") == 0;
         BOOL unroll = strcmp(test, "unroll") == 0;
+        BOOL profile = strcmp(test, "profile") == 0;
         BOOL cached = strcmp(test, "ao-cached") == 0;
         BOOL ao = cached || strcmp(test, "ao") == 0;
-        if (ao) printf("Testing 12-way shading loop unrolling (%s)\n", test);
+        if (profile) puts("Testing original shading against the optimized lighting profile");
+        else if (ao) printf("Testing 12-way shading loop unrolling (%s)\n", test);
         else if (unroll) puts("Testing compiler default vs six-way gather unrolling with both reciprocal paths enabled");
         else if (groups) puts("Testing 8x8 vs 32x32 shading with both reciprocal paths enabled");
         else printf("Testing %s against original arithmetic\n", test);
@@ -60,9 +62,9 @@ int main(void) {
             MTLCompileOptions *co = [MTLCompileOptions new];
             co.mathMode = MTLMathModeSafe;
             if (mode || groups || unroll || ao) co.preprocessorMacros = @{
-                @"AMBIENT_DEPTH_CACHE": @(cached),
-                @"AMBIENT_UNROLL_AO": @(ao && mode),
-                @"AMBIENT_UNROLL": @(ao || (unroll && mode)),
+                @"AMBIENT_DEPTH_CACHE": @(cached || (profile && mode)),
+                @"AMBIENT_UNROLL_AO": @((ao || profile) && mode),
+                @"AMBIENT_UNROLL": @(ao || profile || (unroll && mode)),
                 @"AMBIENT_RECIP": @(strcmp(test, "shade") != 0 ? 1 : 0),
                 @"AMBIENT_SHADE": @(strcmp(test, "gather") != 0 ? 1 : 0)
             };
@@ -72,15 +74,15 @@ int main(void) {
             raise[mode] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"ambient_raise"] error:&err];
             if (!gather[mode] || !raise[mode]) { NSLog(@"Pipeline failed %@", err); return 1; }
         }
-        if ((groups && raise[1].maxTotalThreadsPerThreadgroup < 1024) ||
+        if (((profile || groups) && raise[1].maxTotalThreadsPerThreadgroup < 1024) ||
             (cached && MIN(raise[0].maxTotalThreadsPerThreadgroup, raise[1].maxTotalThreadsPerThreadgroup) < 1024)) {
             fprintf(stderr, "32x32 exceeds the shading pipeline limit on this device\n");
             return 4;
         }
         id<MTLBuffer> cells = [dev newBufferWithLength:(2*CELLS+2)*16 options:MTLResourceStorageModeShared];
         id<MTLBuffer> points = [dev newBufferWithLength:POINT_FLOATS*4 options:MTLResourceStorageModeShared];
-        id<MTLBuffer> sampleZ = cached ? [dev newBufferWithLength:160*90*sizeof(float) options:MTLResourceStorageModePrivate] : nil;
-        if (cached && !sampleZ) return 1;
+        id<MTLBuffer> sampleZ = (cached || profile) ? [dev newBufferWithLength:160*90*sizeof(float) options:MTLResourceStorageModePrivate] : nil;
+        if ((cached || profile) && !sampleZ) return 1;
         id<MTLTexture> depth = texture(dev, MTLPixelFormatR32Float);
         id<MTLTexture> light = texture(dev, MTLPixelFormatR32Uint);
         if (!cells || !points || !depth || !light || !queue) return 1;
@@ -115,7 +117,7 @@ int main(void) {
                 id<MTLCommandBuffer> cmd = [queue commandBuffer];
                 id<MTLComputeCommandEncoder> e = [cmd computeCommandEncoder];
                 [e setComputePipelineState:gather[m]];
-                if (cached) [e setBuffer:sampleZ offset:0 atIndex:3];
+                if (cached || (profile && m)) [e setBuffer:sampleZ offset:0 atIndex:3];
                 [e setBuffer:cells offset:0 atIndex:0];
                 [e setBuffer:points offset:0 atIndex:1];
                 [e setBytes:s length:sizeof s atIndex:2];
@@ -139,8 +141,8 @@ int main(void) {
                 cmd = [queue commandBuffer];
                 e = [cmd computeCommandEncoder];
                 [e setComputePipelineState:raise[m]];
-                if (cached) [e setBuffer:sampleZ offset:0 atIndex:3];
-                if (ao && m) {
+                if (cached || (profile && m)) [e setBuffer:sampleZ offset:0 atIndex:3];
+                if ((ao || profile) && m) {
                     const float spiral[2] = {2.399963f, 12.0f};
                     [e setBytes:spiral length:sizeof spiral atIndex:4];
                 }
@@ -149,7 +151,7 @@ int main(void) {
                 [e setBytes:s length:sizeof s atIndex:2];
                 [e setTexture:light atIndex:0];
                 [e setTexture:depth atIndex:1];
-                int side = cached || (groups && m) ? 32 : 8;
+                int side = cached || ((groups || profile) && m) ? 32 : 8;
                 [e dispatchThreadgroups:MTLSizeMake((W+side-1)/side,(H+side-1)/side,1)
                     threadsPerThreadgroup:MTLSizeMake(side,side,1)];
                 [e endEncoding];

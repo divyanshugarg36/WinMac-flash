@@ -45,14 +45,18 @@ if [ "$WINMAC_GPU" = metal ] && { [ "${WINMAC_APPLE78:-0}" = 1 ] || [ "${WINMAC_
     family=$("$REPO/target/$BRIDGE_DIR/gpu-family") || family=0
     case "$family" in
         1007|1008)
-            d WINMAC_OUTPUT 1280x720
-            d WINMAC_METAL_RETINA 0
+            if [ -z "${WINMAC_OUTPUT_SIZE+x}" ]; then d WINMAC_OUTPUT 1280x720; fi
             if [ "$WINMAC_APPLE78" = fast ]; then
-                d WINMAC_UPSCALER_MODE 50%
+                if [ -z "${WINMAC_UPSCALER_MODE+x}" ]; then d WINMAC_RENDER_SCALE 0.50; fi
+                d WINMAC_GRAPHICS_PRESET ultralow
                 d WINMAC_DRAW_SCALE 0.4
                 d WINMAC_CROWD_DENSITY 0.25
                 d WINMAC_TRAFFIC_DENSITY 0.25
+            else
+                if [ -z "${WINMAC_UPSCALER_MODE+x}" ]; then d WINMAC_RENDER_SCALE 0.60; fi
+                d WINMAC_GRAPHICS_PRESET low
             fi
+            d WINMAC_METAL_RETINA 0
             # On M2, fence indirect arguments after a possible GPU write.
             if [ "$family" = 1008 ]; then d WINMAC_METAL_DIRECT_INDIRECT_COMPUTE 2; fi
             echo "WinMac: Apple GPU family $family, M1/M2 profile enabled" >&2 ;;

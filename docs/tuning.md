@@ -129,26 +129,36 @@ This startup option uses the FidelityFX render-size function on the supported ex
 
 For experiments, `WINMAC_UPSCALER_MODE` also accepts `50%` and whole percentages from `58%` through `66%`. For a little more detail, `RAYS=1 WINMAC_UPSCALER_MODE=60%` requests 1152×656 at 1080p output. Include the percent sign. `balanced` is equivalent to `58%`. `quality` keeps the original size, which is slightly higher than `66%`.
 
-### Experimental M1 and M2 profile
+### Opt-in M1 and M2 profile
 
-Rebuild the Metal bridge, then start with
+Experimental. One 16 GB M2 Pro run with frame generation enabled recorded
+a GPU address fault and slowed to 3.6 FPS. The cause is unresolved. Keep
+this profile off for normal play until stability is verified.
+
+After rebuilding the Metal bridge, run
 
 ```sh
-WINMAC_APPLE78=1 tools/macos/repro-native.sh "/path/to/<title executable>.exe"
+WINMAC_APPLE78=1 WINMAC_SET=16gb tools/macos/repro-native.sh "/path/to/<title executable>.exe"
 ```
 
-On Apple GPU families 7 and 8 this sets 1280×720 output and disables Retina
-drawing. Explicit `WINMAC_OUTPUT` and `WINMAC_METAL_RETINA` values win.
-Render quality, frame generation and memory settings keep their usual
-defaults. A new output size may need several starts to warm the shader cache.
-The profile is off by default. Other families and unavailable probes leave
-the launcher defaults unchanged. Omit `WINMAC_APPLE78` to turn it off.
+Omit `WINMAC_SET=16gb` on larger Macs. The native launcher checks the default
+Metal device using the bridge's GPU family probe. Only Apple families 7 and
+8 receive the profile. An unavailable probe leaves settings unchanged.
+The profile selects 1280×720 output, 0.60 render scale, the low graphics
+preset and a non-Retina drawable. This can soften fine detail and reduce
+draw distance. Explicit environment overrides win. Frame generation and
+the memory governor keep their existing settings. Omit `WINMAC_APPLE78`
+to return to the normal launcher defaults.
 
-For a lighter scene, replace `WINMAC_APPLE78=1` with `WINMAC_APPLE78=fast`.
-It adds `WINMAC_UPSCALER_MODE=50%` (640×368 at 720p on the supported build),
-`WINMAC_DRAW_SCALE=0.4`, `WINMAC_CROWD_DENSITY=0.25` and
-`WINMAC_TRAFFIC_DENSITY=0.25`. Expect softer detail, more visible pop-in
-and fewer pedestrians and vehicles. Explicit values still win.
+On this fork, use `WINMAC_APPLE78=fast` in place of `WINMAC_APPLE78=1`
+to keep 720p output with a 0.50 render scale, ultralow preset, 0.4 draw
+distance and 0.25 crowd and traffic density. Expect softer detail, more
+pop-in and fewer people and vehicles. The same GPU family checks and
+explicit overrides apply. Only the M2 Pro has been benchmarked here.
+
+For a frame generation check, look for `MetalFX Frame Generation active`.
+The bridge logs each missing input once. A missing temporal snapshot in a
+menu and a history reset when entering the world can precede activation.
 
 On M2 the profile also sets `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=2`.
 This puts a fence before an indirect dispatch when earlier GPU work may
@@ -241,6 +251,13 @@ If memory is tight or textures turn to coloured noise:
 ---
 
 ## 6. Picture and speed
+
+For estimated lighting on Metal, `WINMAC_METAL_AMBIENT_FAST=1` enables reciprocal math,
+six-way gather unrolling, cached sample depths, larger shading groups where supported
+and a fully unrolled 12-sample occlusion loop. It leaves the sample count unchanged.
+Small rounding differences are possible. The profile is off by default and leaves
+explicit component settings alone. Run `sh tools/metal/ambient/run.sh profile` to
+compare the shader paths on synthetic data. Ray-traced lighting is unaffected.
 
 | Variable | Default | Effect |
 |---|---|---|
