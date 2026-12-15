@@ -41,7 +41,7 @@ final class Session: ObservableObject {
 
     var checks: [(String, Bool)] {
         let list = [
-            ("WinMac source folder", "setup.sh"),
+            ("WinMac Flash source folder", "setup.sh"),
             ("Launch scripts", "tools/macos/repro-native.sh"),
             ("CrossOver Wine", "target/wine-cx/bin/wine"),
             ("Game Porting Toolkit components", "target/wine-cx/lib/external/D3DMetal.framework"),
@@ -125,7 +125,7 @@ final class Session: ObservableObject {
                     self.task = nil
                     self.settingUp = false
                     self.status = proc.terminationStatus == 0 ? (setup ? "Setup complete" : "Session ended") : "Exit code \(proc.terminationStatus)"
-                    if proc.terminationStatus != 0 { self.error = "WinMac stopped. See Session for details.\n\n" + String(self.output.suffix(450)) }
+                    if proc.terminationStatus != 0 { self.error = "WinMac Flash stopped. See Session for details.\n\n" + String(self.output.suffix(450)) }
                 }
             }
             try p.run()

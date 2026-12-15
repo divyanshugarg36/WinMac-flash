@@ -20,7 +20,7 @@ final class Prewarm: NSObject, NSWindowDelegate {
         self.file = file
         self.parent = parent
         super.init()
-        panel.title = "WinMac • Shader pack"
+        panel.title = "WinMac Flash • Shader pack"
         panel.delegate = self
         panel.isReleasedWhenClosed = false
         let content = panel.contentView!

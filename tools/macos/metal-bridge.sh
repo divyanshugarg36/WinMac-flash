@@ -2758,7 +2758,7 @@ static void *discord_rpc_loop(void *arg)
         if (fd >= 0) {
             char payload[768], resp[1024];
             int plen = snprintf(payload, sizeof(payload),
-                "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%u,\"activity\":{\"details\":\"WinMac - %s\",\"timestamps\":{\"start\":%lld}}},\"nonce\":\"%llu\"}",
+                "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%u,\"activity\":{\"details\":\"WinMac Flash - %s\",\"timestamps\":{\"start\":%lld}}},\"nonce\":\"%llu\"}",
                 pid, playing ? "Playing" : "Menus", start_epoch, (unsigned long long)nonce++);
             uint32_t op = 0;
             size_t rlen = 0;

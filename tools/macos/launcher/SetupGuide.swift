@@ -56,7 +56,7 @@ struct SetupGuide: View {
         }
     }
 
-    /// The optional FSR 4 upscaler: offered once WinMac itself is set up, and skippable.
+    /// The optional FSR 4 upscaler: offered once WinMac Flash itself is set up, and skippable.
     @ViewBuilder var fsr: some View {
         let installed = s.fsrInstalled
         let recent = ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 0, patchVersion: 0))
@@ -101,7 +101,7 @@ struct SetupGuide: View {
             Button("Cancel", role: .cancel) {}
             Button("Download and install") { fsrSkipped = false; s.installFSR(); showSession() }
         } message: {
-            Text("This runs tools/macos/fsr4/install.sh from \(root.path). It downloads the FSR 4 Metal port’s v3.2 release from GitHub, which includes AMD’s model data, into \(Settings.fsrRuntime.path), compiles it for this Mac and builds a second Metal bridge. Quit the game first. Keep WinMac open.")
+            Text("This runs tools/macos/fsr4/install.sh from \(root.path). It downloads the FSR 4 Metal port’s v3.2 release from GitHub, which includes AMD’s model data, into \(Settings.fsrRuntime.path), compiles it for this Mac and builds a second Metal bridge. Quit the game first. Keep WinMac Flash open.")
         }
     }
 
@@ -113,16 +113,16 @@ struct SetupGuide: View {
         let needsToolkit = !fm.fileExists(atPath: root.appendingPathComponent("target/wine-cx/lib/external/D3DMetal.framework").path)
         Panel {
             HStack {
-                Text(missing ? "Set up WinMac" : "Installed components").font(.title3.bold())
+                Text(missing ? "Set up WinMac Flash" : "Installed components").font(.title3.bold())
                 Spacer()
                 Button("Check again") { revision += 1 }
             }
             if root.path.contains("/AppTranslocation/") {
-                Text("macOS is running a temporary copy of WinMac because the downloaded folder is still quarantined, so WinMac can’t see setup.sh. Quit WinMac, run this in Terminal (adjust the path if you extracted the folder elsewhere), then open WinMac.app again:")
+                Text("macOS is running a temporary copy of WinMac Flash because the downloaded folder is still quarantined, so WinMac Flash can’t see setup.sh. Quit WinMac Flash, run this in Terminal (adjust the path if you extracted the folder elsewhere), then open WinMac.app again:")
                 command("xattr -dr com.apple.quarantine \(originalFolder ?? "~/Downloads/WinMac")")
             } else if !source {
-                Text("WinMac can’t find its source files. Extract the entire WinMac folder to a writable location. Keep WinMac.app beside setup.sh. If you only have the app, download the complete project.")
-                Link("Get WinMac on GitHub ↗", destination: URL(string: "https://github.com/sahib453/WinMac")!)
+                Text("WinMac Flash can’t find its source files. Extract the entire WinMac folder to a writable location. Keep WinMac.app beside setup.sh. If you only have the app, download the complete project.")
+                Link("Get WinMac Flash on GitHub ↗", destination: URL(string: "https://github.com/froziiik/winmac-light")!)
             } else {
                 ForEach(files, id: \.0) { name, ok in
                     row(name, ok)
@@ -149,7 +149,7 @@ struct SetupGuide: View {
                         if needsToolkit {
                             Divider()
                             Text("Apple Game Porting Toolkit").font(.headline)
-                            Text("Sign in on Apple’s website and download the latest Game Porting Toolkit .dmg. Leave it unopened and select it here. WinMac needs its shader tools for native Metal.")
+                            Text("Sign in on Apple’s website and download the latest Game Porting Toolkit .dmg. Leave it unopened and select it here. WinMac Flash needs its shader tools for native Metal.")
                             Link("Download from Apple ↗", destination: URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
                             HStack {
                                 Button("Choose .dmg…") { s.choose("dmg") }
@@ -174,7 +174,7 @@ struct SetupGuide: View {
             Button("Cancel", role: .cancel) {}
             Button("Install and build") { s.setup(); showSession() }
         } message: {
-            Text("This runs setup.sh from \(root.path). Only continue if you trust this folder. Setup installs missing Homebrew packages and Rust tools, downloads and builds Wine, and installs the required toolkit components. Allow about an hour and 15 GB for the first build. Keep WinMac open.")
+            Text("This runs setup.sh from \(root.path). Only continue if you trust this folder. Setup installs missing Homebrew packages and Rust tools, downloads and builds Wine, and installs the required toolkit components. Allow about an hour and 15 GB for the first build. Keep WinMac Flash open.")
         }
     }
 

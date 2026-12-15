@@ -1,18 +1,18 @@
-# WinMac Light
+# WinMac Flash
 
 This fork focuses on improving performance on older Apple Silicon Macs and reducing memory use on Macs with limited unified memory. For a 16 GB Mac, start with the [16 GB preset](docs/tuning.md) by setting `WINMAC_SET=16gb` before launching.
 
 Development happens on `fork`, the default branch. We keep [`main`](https://github.com/froziiik/winmac-light/tree/main) as a reference for the original WinMac code.
 
-[Reproduce the Light fork and test its fastest settings](docs/LIGHT.md) · Includes commands for people and agents.
+[Reproduce WinMac Flash and test its fastest settings](docs/LIGHT.md) · Includes commands for people and agents.
 
-![WinMac: a program window above the layers WinMac, Wine with D3DMetal, Metal and Apple Silicon](docs/images/banner.svg)
+![WinMac Flash: a program window above the layers WinMac Flash, Wine with D3DMetal, Metal and Apple Silicon](docs/images/banner.svg)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**WinMac** is a compatibility layer that runs an Xbox Series title on Apple Silicon Macs, from files you supply. The layer is a Windows program that runs under CrossOver Wine (x86-64 code through Rosetta 2). GPU work goes through WinMac's own **native Metal backend** (with the title's own ray-traced lighting, run as compute, or on Metal's ray-tracing hardware with bundled shaders), or through Apple's D3DMetal.
+**WinMac Flash** is a compatibility layer that runs an Xbox Series title on Apple Silicon Macs, from files you supply. The layer is a Windows program that runs under CrossOver Wine (x86-64 code through Rosetta 2). GPU work goes through WinMac Flash's own **native Metal backend** (with the title's own ray-traced lighting, run as compute, or on Metal's ray-tracing hardware with bundled shaders), or through Apple's D3DMetal.
 
-**This repository contains no game files, code or assets.** You need your own copy of the title. WinMac is not affiliated with or endorsed by any developer, publisher or platform holder. See [NOTICE](NOTICE).
+**This repository contains no game files, code or assets.** You need your own copy of the title. WinMac Flash is not affiliated with or endorsed by any developer, publisher or platform holder. See [NOTICE](NOTICE).
 
 ---
 
@@ -39,11 +39,11 @@ Development happens on `fork`, the default branch. We keep [`main`](https://gith
 
 ## Start with the macOS launcher
 
-[Download WinMac for Apple Silicon](https://github.com/sahib453/WinMac/releases/latest). Choose the **WinMac-v…-macOS-arm64.zip** asset for the prebuilt launcher. GitHub’s automatic source archives only include the source files. Read **START HERE.txt** after extracting the ZIP.
+[Download upstream WinMac for Apple Silicon](https://github.com/sahib453/WinMac/releases/latest). Choose the **WinMac-v…-macOS-arm64.zip** asset for the prebuilt launcher. GitHub’s automatic source archives only include the source files. Read **START HERE.txt** after extracting the ZIP.
 
 If your download includes **WinMac.app**, extract the whole folder to a writable location and keep the app beside `setup.sh`. A source checkout can build the app first with **Build Launcher.command** once the Xcode Command Line Tools are installed.
 
-WinMac checks GitHub for a newer stable release when it opens. Choose **Update & Restart** to download and verify the release, update the launcher and sources, and rebuild the Metal bridge if installed. Finish setup or stop the game first. **Later** dismisses the offer. To retry, use **WinMac → Check for Updates…**. If the shader translator changed, expect another shader warm-up on the next game start.
+WinMac Flash checks GitHub for stable releases of upstream WinMac. Installing one can replace the fork’s changes. Choose **Update & Restart** to download and verify the release, update the launcher and sources, and rebuild the Metal bridge if installed. Finish setup or stop the game first. **Later** dismisses the offer. To retry, use **WinMac Flash → Check for Updates…**. If the shader translator changed, expect another shader warm-up on the next game start.
 
 Updates keep your settings, Wine prefix, saves and logs. ZIP installations keep replaced files in a hidden `.winmac-backup-*` folder. Git checkouts update only when tracked files are clean and the current branch can fast-forward to the release tag.
 
@@ -56,7 +56,7 @@ Once setup finishes, choose your own game’s `.exe` under **Play**. Start with 
 ## Quick start
 
 1. **Get Apple's Game Porting Toolkit** `.dmg` from [developer.apple.com](https://developer.apple.com/games/game-porting-toolkit/) (any Apple account) into `~/Downloads`.
-2. **Build everything**: Wine, D3DMetal, WinMac and the Metal bridge. About an hour the first time; finished steps are skipped when you run it again.
+2. **Build everything**: Wine, D3DMetal, WinMac Flash and the Metal bridge. About an hour the first time; finished steps are skipped when you run it again.
    ```bash
    ./setup.sh
    ```
@@ -65,7 +65,7 @@ Once setup finishes, choose your own game’s `.exe` under **Play**. Start with 
    Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **Advanced** lists extra switches from the scripts and guides. **Session** shows recent output and a copyable command. Turn on logging under **Play** to keep the full log in `bench-logs/`.
 
    **For command-line play**, setup makes `winmac.toml` from `winmac.example.toml`: set `game_dir` in it to your game folder (outside this repository). `tools/macos/winmac.sh config` shows what was read.
-   The patches WinMac places in the title's code (the streaming pager, mip streaming, the recording threads, the lookup guard and others) take their offsets from tables built in for the supported build; every patch compares the bytes it replaces first, so another build is left as it is. A **title profile** (a TOML file of those offsets, `crates/winmac-core/src/profile.rs`) takes their place where it has a section, You need none to play. Name one with `title_profile` in `winmac.toml` (or `WINMAC_TITLE_PROFILE`), or put it in `<data_dir>/profiles/`; the start-up line `title profile` says whether it was found and matches your executable, and each patch's line says `from the profile` or `built in`.
+   The patches WinMac Flash places in the title's code (the streaming pager, mip streaming, the recording threads, the lookup guard and others) take their offsets from tables built in for the supported build; every patch compares the bytes it replaces first, so another build is left as it is. A **title profile** (a TOML file of those offsets, `crates/winmac-core/src/profile.rs`) takes their place where it has a section, You need none to play. Name one with `title_profile` in `winmac.toml` (or `WINMAC_TITLE_PROFILE`), or put it in `<data_dir>/profiles/`; the start-up line `title profile` says whether it was found and matches your executable, and each patch's line says `from the profile` or `built in`.
 4. **Play on the native Metal backend** with the measured defaults:
    ```bash
    tools/macos/repro-native.sh "/path/to/<title executable>.exe"
@@ -74,7 +74,7 @@ Once setup finishes, choose your own game’s `.exe` under **Play**. Start with 
    ```bash
    WINMAC_GAME_EXE="/path/to/<title executable>.exe" tools/macos/play-logged.sh mysession
    ```
-5. **Wait for shader preparation.** On the first native Metal launch, WinMac translates the shader pack before starting the game automatically. This can take several minutes. Subsequent launches reuse the cache. Metal builds pipelines as you play, so new effects can still cause short pauses.
+5. **Wait for shader preparation.** On the first native Metal launch, WinMac Flash translates the shader pack before starting the game automatically. This can take several minutes. Subsequent launches reuse the cache. Metal builds pipelines as you play, so new effects can still cause short pauses.
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md): it has the setup, the run command, the defaults and what to tell you about the first run.
 
@@ -84,7 +84,7 @@ Using an AI agent? Point it at [AGENTS.md](AGENTS.md): it has the setup, the run
 
 ## Shader preparation
 
-The launcher’s **Shader cache** setting defaults to **Automatic**. WinMac reads
+The launcher’s **Shader cache** setting defaults to **Automatic**. WinMac Flash reads
 `shaders.rpf` beside the executable when needed. It skips the scan after a successful
 pass for the same pack revision, translator and translation settings. A missing
 pack or failed automatic pass falls back to in-game translation. Unsupported
@@ -233,7 +233,7 @@ tools/macos/test-wine.sh -p winmac -p winmac-loader -p winmac-game -p winmac-cor
 cargo xtask policy
 ```
 
-**2. A load-only check (no game code runs).** `winmac run` without `--execute` maps the executable, places every patch that is switched on, prints one line for each and stops. Each line ends with `built in` (the table WinMac carries) or `from the profile`; a patch that does not find the bytes it expects says so and changes nothing.
+**2. A load-only check (no game code runs).** `winmac run` without `--execute` maps the executable, places every patch that is switched on, prints one line for each and stops. Each line ends with `built in` (the table WinMac Flash carries) or `from the profile`; a patch that does not find the bytes it expects says so and changes nothing.
 
 ```bash
 WINMAC_GUARD_LOOKUP=1 WINMAC_MAPDATA_BUDGET=40 WINMAC_TIME_STEP_MAX=0.25 WINMAC_NO_HANG_WATCHDOG=1 WINMAC_OUTPUT=1280x720 tools/macos/winmac.sh run "$GAME" --console series-s

@@ -1,4 +1,4 @@
-# Reproduce WinMac Light on Apple Silicon
+# Reproduce WinMac Flash on Apple Silicon
 
 Use `fork` for the combined features. No branch switching or cherry-picking is needed.
 The [original benchmark](REPRODUCE.md) uses different settings on an M5 Pro.

@@ -4,7 +4,7 @@ use std::{env, path::PathBuf, process::Command};
 // so the DXC path is not built or tested there: it is checked by hand with the
 // ignored test `hardware_uses_precompiled_clamp` (see docs/macos.md).
 fn main() {
-    let name = concat!("WinMac v", env!("CARGO_PKG_VERSION"));
+    let name = concat!("WinMac Flash v", env!("CARGO_PKG_VERSION"));
     let title = match git_revision() {
         Some(revision) => format!("{name} | {revision}"),
         None => name.to_owned(),

@@ -82,7 +82,7 @@ final class Updater: ObservableObject {
                     throw UpdateError("Can’t read the installed version.")
                 }
                 available = release.newer(than: version) ? release : nil
-                if manual && available == nil { notice = "WinMac v\(version) is up to date." }
+                if manual && available == nil { notice = "WinMac Flash v\(version) is up to date." }
             } catch {
                 if manual { notice = error.localizedDescription }
             }

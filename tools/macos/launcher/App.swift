@@ -5,7 +5,7 @@ struct WinMacApp: App {
     @StateObject private var session = Session()
     @StateObject private var updater = Updater()
     var body: some Scene {
-        Window("WinMac", id: "main") {
+        Window("WinMac Flash", id: "main") {
             Launcher(s: session, updater: updater)
                 .onAppear { updater.check() }
                 .frame(minWidth: 870, minHeight: 640)
@@ -19,7 +19,7 @@ struct WinMacApp: App {
             CommandGroup(after: .appInfo) {
                 Button(updater.checking ? "Checking for Updates…" : "Check for Updates…") {
                     updater.check(manual: true)
-                    NSApp.windows.first { $0.title == "WinMac" }?.makeKeyAndOrderFront(nil)
+                    NSApp.windows.first { $0.title == "WinMac Flash" }?.makeKeyAndOrderFront(nil)
                 }.disabled(updater.checking || updater.installing)
             }
         }
@@ -61,7 +61,7 @@ struct Launcher: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Image(systemName: "mountain.2.fill").foregroundStyle(mint)
-                    Text("WinMac").bold()
+                    Text("WinMac Flash").bold()
                 }.font(.title).padding(.leading, 12).padding(.bottom, 26)
                 ForEach(Page.allCases, id: \.self) { item in
                     if item == .support { Spacer() }
@@ -125,9 +125,9 @@ struct Launcher: View {
                     HStack {
                         if updater.installing {
                             ProgressView().controlSize(.small)
-                            Text("Installing \(release.tag_name)… Keep WinMac open.")
+                            Text("Installing \(release.tag_name)… Keep WinMac Flash open.")
                         } else {
-                            Text("WinMac \(release.tag_name) is available.").bold()
+                            Text("Upstream WinMac \(release.tag_name) is available.").bold()
                             Spacer()
                             Link("Release notes", destination: URL(string: "https://github.com/sahib453/WinMac/releases/latest")!)
                             Button("Later") { updater.available = nil }
@@ -171,14 +171,14 @@ struct Launcher: View {
             firstVisit = false
         }
         .disabled(updater.installing)
-        .alert("WinMac Updates", isPresented: Binding(get: { updater.notice != nil }, set: { if !$0 { updater.notice = nil } })) {
+        .alert("WinMac Flash Updates", isPresented: Binding(get: { updater.notice != nil }, set: { if !$0 { updater.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(updater.notice ?? "") }
         .alert("Shader warm-up", isPresented: $warn) {
             Button("Cancel", role: .cancel) {}
             Button("Start game") { s.start() }
         } message: { Text(shaderAdvice) }
-        .alert("WinMac", isPresented: Binding(get: { s.error != nil }, set: { if !$0 { s.error = nil } })) {
+        .alert("WinMac Flash", isPresented: Binding(get: { s.error != nil }, set: { if !$0 { s.error = nil } })) {
             Button("View session") { page = .session }
             Button("OK", role: .cancel) {}
         } message: { Text(s.error ?? "") }
@@ -242,7 +242,7 @@ struct Launcher: View {
                         else if let issue = s.settings.problem(root: root) { s.error = issue }
                         else { warn = true }
                     } label: {
-                        Label(s.running ? "View session" : s.needsSetup ? "Set up WinMac" : s.settings.exe.isEmpty ? "Choose .exe" : "Play game",
+                        Label(s.running ? "View session" : s.needsSetup ? "Set up WinMac Flash" : s.settings.exe.isEmpty ? "Choose .exe" : "Play game",
                               systemImage: s.running ? "waveform" : s.settings.exe.isEmpty ? "folder.fill" : "play.fill")
                     }.buttonStyle(Primary())
                     if !s.settings.exe.isEmpty { Button("Change game") { s.choose("exe") }.buttonStyle(.plain) }
@@ -266,7 +266,7 @@ struct Launcher: View {
             default: EmptyView()
             }
             Toggle("Keep session log in bench-logs", isOn: $s.settings.keepLog).toggleStyle(.switch)
-            Text("Changes save automatically for your next start. Default uses WinMac’s scripts and saved game settings.").foregroundStyle(.secondary)
+            Text("Changes save automatically for your next start. Default uses WinMac Flash’s scripts and saved game settings.").foregroundStyle(.secondary)
         }
     }
 
@@ -309,7 +309,7 @@ struct Launcher: View {
                         Button("Show log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
                     }
                 }
-                Text(s.settingUp ? "Keep WinMac open during setup. When setup completes, return to Play and choose your game." : "Quit from the game menu or close its window. The latest output appears below.").foregroundStyle(.secondary)
+                Text(s.settingUp ? "Keep WinMac Flash open during setup. When setup completes, return to Play and choose your game." : "Quit from the game menu or close its window. The latest output appears below.").foregroundStyle(.secondary)
                 Text(s.output.isEmpty ? "Waiting for output…" : String(s.output.suffix(1600)))
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
