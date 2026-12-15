@@ -1,4 +1,8 @@
-# WinMac
+# WinMac Light
+
+This fork focuses on improving performance on older Apple Silicon Macs and reducing memory use on Macs with limited unified memory. For a 16 GB Mac, start with the [16 GB preset](docs/tuning.md) by setting `WINMAC_SET=16gb` before launching.
+
+Development happens on `fork`, the default branch. We keep [`main`](https://github.com/froziiik/winmac-light/tree/main) as a reference for the original WinMac code.
 
 ![WinMac: a program window above the layers WinMac, Wine with D3DMetal, Metal and Apple Silicon](docs/images/banner.svg)
 
