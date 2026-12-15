@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 
 struct Option: Identifiable {
     let id: String
@@ -39,9 +40,10 @@ let renderQuality = Option("UPSCALER_MODE", "Render quality",
     "quality:Quality|" + (59...66).map { "\($0)%" }.joined(separator: "|"),
     "Balanced (58%) is the default. Quality uses the game’s original render size.")
 // The "fsr4-" values are the launcher's own: the game gets the temporal path with WINMAC_FSR4 and WINMAC_FSR4_MODE
-// (tools/macos/fsr4). Unset is FSR 4 Lite. Where the optional FSR 4 bridge is not installed, MetalFX temporal upscales.
+// (tools/macos/fsr4). Unset is FSR 4 Lite on M5 and MetalFX temporal on M1 to M4, where FSR 4 is experimental and
+// "fsr4-lite" asks for it. Where the optional FSR 4 bridge is not installed, MetalFX temporal upscales.
 let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
-    "fsr4-lite-pixfix:FSR 4 Lite + pixel fix|fsr4-full:FSR 4.1.1 full model|fsr4-full-exact:FSR 4.1.1 full, exact math|fsr4-full-lossy:FSR 4.1.1 full, lossy|temporal:MetalFX temporal|spatial:MetalFX spatial|bilinear:Bilinear|0:Game",
+    "fsr4-lite:FSR 4 Lite|fsr4-lite-pixfix:FSR 4 Lite + pixel fix|fsr4-full:FSR 4.1.1 full model|fsr4-full-exact:FSR 4.1.1 full, exact math|fsr4-full-lossy:FSR 4.1.1 full, lossy|temporal:MetalFX temporal|spatial:MetalFX spatial|bilinear:Bilinear|0:Game",
     "FSR 4 needs its optional component (System → FSR 4 upscaler → Install) and 1920 × 1080 output. Without the bridge, MetalFX temporal upscales. The full models cost more GPU time than Lite.")
 let display = [
     renderQuality,
@@ -122,23 +124,41 @@ struct Settings: Codable {
     /// The Upscaler menu says what will run: without the optional FSR 4 component, MetalFX temporal upscales
     /// whatever FSR 4 choice is saved, so the default is named for it and the FSR 4 choices cannot be picked.
     func upscalerDefault(fsrInstalled: Bool) -> String {
-        fsrInstalled ? upscaler.defaultLabel : "MetalFX temporal (default)"
+        fsrInstalled && Self.fsrNative ? upscaler.defaultLabel : "MetalFX temporal (default)"
     }
 
     func upscalerLabel(_ value: String, _ label: String, fsrInstalled: Bool) -> String {
-        !fsrInstalled && value.hasPrefix("fsr4-") ? label + " (not installed)" : label
+        guard value.hasPrefix("fsr4-") else { return label }
+        return !fsrInstalled ? label + " (not installed)" : Self.fsrNative ? label : label + " (experimental)"
     }
 
     func upscalerHint(fsrInstalled: Bool) -> String {
-        if fsrInstalled { return upscaler.hint }
         let saved = values[upscaler.id]?.hasPrefix("fsr4-") == true
+        if fsrInstalled {
+            if Self.fsrNative { return upscaler.hint }
+            return "FSR 4 is experimental on M1 to M4: it costs more GPU time than on M5 and needs 1920 × 1080 output. "
+                + (saved ? "If it cannot start, MetalFX temporal upscales." : "MetalFX temporal is the default here.")
+        }
         return (saved ? "FSR 4 is not installed, so MetalFX temporal upscales instead of this choice. " : "MetalFX temporal upscales. ")
             + "To use FSR 4, which keeps thin details steady in motion, install it on System → FSR 4 upscaler."
+            + (Self.fsrNative ? "" : " It is experimental on M1 to M4.")
     }
 
-    /// The FSR 4 model asked for (a `WINMAC_FSR4_MODE`), or nil for another upscaler. Unset is FSR 4 Lite.
+    /// Whether the GPU runs FSR 4 on the port's tensor kernels (Apple GPU family 10, M5). M1 to M4 run its slower
+    /// simdgroup kernels, measured on one M3 Max only: FSR 4 is experimental there and MetalFX temporal stays the
+    /// default. A variable so that the launcher test covers both cases on any Mac.
+    static var fsrNative = MTLCreateSystemDefaultDevice().map { device in
+        MTLGPUFamily(rawValue: 1010).map(device.supportsFamily) ?? false
+    } ?? false
+
+    /// The Upscaler choices this Mac lists: on M5 the default is FSR 4 Lite already.
+    var upscalerChoices: [(String, String)] {
+        upscaler.choices.filter { !Self.fsrNative || $0.0 != "fsr4-lite" }
+    }
+
+    /// The FSR 4 model asked for (a `WINMAC_FSR4_MODE`), or nil for another upscaler. Unset is FSR 4 Lite on M5.
     var fsrMode: String? {
-        let choice = values[upscaler.id] ?? "fsr4-lite"
+        let choice = values[upscaler.id] ?? (Self.fsrNative ? "fsr4-lite" : "temporal")
         return choice.hasPrefix("fsr4-") ? String(choice.dropFirst(5)) : nil
     }
 
@@ -176,7 +196,7 @@ struct Settings: Codable {
         default: break
         }
         if !Self.frameGeneration
-            || (fsrMode == nil && values[upscaler.id] != "temporal") {
+            || (fsrMode == nil && values[upscaler.id] ?? "temporal" != "temporal") {
             options.removeAll { $0.id.hasPrefix("WINMAC_METALFX_FG") }
         }
         if values["WINMAC_METALFX_FG"] == "0" { options.removeAll { $0.id == "WINMAC_METALFX_FG_CLEAN" } }
@@ -233,7 +253,62 @@ struct Settings: Codable {
         }
         if exe.isEmpty || !exe.lowercased().hasSuffix(".exe") { return "Choose your game’s .exe file." }
         if folder.isEmpty { return "Choose your game folder." }
-        return nil
+        return executableProblem()
+    }
+
+    /// Quick header check before launch. The loader still validates the PE image.
+    private func executableProblem() -> String? {
+        let choose = "Choose the 64-bit x86 (AMD64 PE32+) .exe from your game dump."
+        let malformed = "The selected .exe has a missing or damaged PE header. " + choose
+        let unreadable = "Could not read the selected .exe. Check its permissions or choose another file."
+
+        // Nonblocking open avoids waiting on a FIFO. Inspect the opened file so symlinks still work.
+        let fd = open(exe, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return unreadable }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return unreadable }
+        guard (info.st_mode & S_IFMT) == S_IFREG else {
+            return "Choose a regular file for the game .exe."
+        }
+
+        let dosSize = 64
+        let coffEnd = 24  // PE signature (4 bytes) and COFF header (20 bytes).
+        let prefixSize = coffEnd + 2  // Include the optional header magic.
+        func word(_ bytes: Data, at offset: Int) -> UInt16 {
+            UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        }
+
+        do {
+            guard let dos = try file.read(upToCount: dosSize), dos.count == dosSize,
+                  word(dos, at: 0) == 0x5a4d else { return malformed }
+            // e_lfanew is a signed 32-bit offset. Widen before doing any offset arithmetic.
+            let peOffset = Int64(word(dos, at: 0x3c)) | (Int64(word(dos, at: 0x3e)) << 16)
+            guard peOffset >= Int64(dosSize), peOffset <= Int64(Int32.max),
+                  peOffset + Int64(prefixSize) <= info.st_size else { return malformed }
+            try file.seek(toOffset: UInt64(peOffset))
+            guard let pe = try file.read(upToCount: prefixSize), pe.count == prefixSize,
+                  pe.prefix(4).elementsEqual([0x50, 0x45, 0, 0]) else { return malformed }
+
+            let optionalSize = Int64(word(pe, at: 20))
+            guard optionalSize >= 2, peOffset + Int64(coffEnd) + optionalSize <= info.st_size else {
+                return malformed
+            }
+            let magic = word(pe, at: coffEnd)
+            if magic == 0x010b { return "This game .exe is 32-bit (PE32). " + choose }
+            // The fixed PE32+ optional header is 112 bytes, before any data-directory entries.
+            guard magic == 0x020b, optionalSize >= 112 else { return malformed }
+
+            let machine = word(pe, at: 4)
+            if machine == 0xaa64 { return "This game .exe uses ARM64. " + choose }
+            guard machine == 0x8664 else {
+                return String(format: "This game .exe uses an unsupported CPU architecture (0x%04X). ", machine) + choose
+            }
+            return nil
+        } catch {
+            return unreadable
+        }
     }
 
     func process(root: URL, prepareRecent: Bool = false) -> Process {

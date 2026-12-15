@@ -1,7 +1,9 @@
 # Native FSR 4 for WinMac
 
-This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler on
-Apple GPU family 10 with Metal Performance Primitives. It uses the community
+This optional adapter encodes the **FSR 4.1.2 INT8 Lite** temporal upscaler.
+Apple GPU family 10 (M5) runs it with Metal Performance Primitives; M1 to M4
+run the same model through the port's slower simdgroup kernels. It uses the
+community
 [Metal port at v3.2](https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/tree/e9d12070dd9b81dc7ec1725368c71a4d3859a108)
 or [the native port at crossover-v4.8](https://github.com/pikandchute/fsr4-native-macos/tree/crossover-v4.8).
 The adapter verifies each supported source tree separately. Each version
@@ -54,9 +56,11 @@ that way on a 24 GB M5 Pro. Without
 the bridge it says so and MetalFX temporal upscales as before. An explicit
 `BRIDGE_DIR` or `WINMAC_METAL_DLL` still wins.
 
-WinMac.app asks for FSR 4 Lite by default, so it is used as soon as it is
-installed; **Graphics → Upscaler** lists the modes below and the MetalFX
-choices.
+On M5, WinMac.app asks for FSR 4 Lite by default, so it is used as soon as it
+is installed; **Graphics → Upscaler** lists the modes below and the MetalFX
+choices. On M1 to M4 FSR 4 is experimental: MetalFX temporal stays the default
+and the same menu lists the FSR 4 modes, marked experimental, for you to
+choose. If FSR 4 cannot start there, MetalFX temporal upscales.
 
 FSR 4 takes MetalFX temporal's place on the title's own FidelityFX upscale,
 with the same color, depth, motion and jitter, at whatever render size is set
@@ -136,7 +140,8 @@ An existing spatial upscale draw and its dimensions alone cannot establish
 the temporal inputs. Verify depth, velocity, jitter and exposure at the scene
 resolve before adding any draw-specific dispatch. The wrapper only processes
 frames explicitly submitted by the bridge. Check for an encoded variant
-ending in `int8-mpp` and a successful command completion when testing a title.
+ending in `int8-mpp` (M5) or `int8-simd` (M1 to M4) and a successful command
+completion when testing a title.
 
 ## Test coverage
 
@@ -149,6 +154,10 @@ fallback uses a unit exposure texture. The fifth injects a pixel with
 infinities and a NaN and verifies that the input is unchanged. The sixth
 checks the following frame with history. The probe checks both patches and
 initializes the destination to NaNs before each dispatch.
+All five modes also pass it on an Apple M3 Max with the simdgroup kernels.
+There, 1120×624 to 1920×1080 took 2.1 ms of GPU time a frame with Lite and 3.9
+to 4.3 ms with the full models, against 0.4 ms for MetalFX temporal. M1, M2 and
+M4 have not been run; expect more on chips with fewer GPU cores.
 Deliberately invalid requests log fallback messages. A successful run ends in
 `PASS`. The functional test establishes neither in-game routing nor a speedup.
 
