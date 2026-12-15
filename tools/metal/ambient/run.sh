@@ -4,8 +4,8 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 case "${1:-gather}" in
-    gather|shade|both|groups|unroll) export AMBIENT_TEST="${1:-gather}" ;;
-    *) echo "usage: $0 [gather|shade|both|groups|unroll]" >&2; exit 1 ;;
+    gather|shade|both|groups|unroll|mean) export AMBIENT_TEST="${1:-gather}" ;;
+    *) echo "usage: $0 [gather|shade|both|groups|unroll|mean]" >&2; exit 1 ;;
 esac
 mkdir -p target/metal
 {
@@ -41,12 +41,15 @@ static id<MTLTexture> texture(id<MTLDevice> dev, MTLPixelFormat fmt) {
     return [dev newTextureWithDescriptor:td];
 }
 
+#include "tools/metal/ambient/mean.h"
+
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> queue = [dev newCommandQueue];
         id<MTLComputePipelineState> gather[2], raise[2];
         const char *test = getenv("AMBIENT_TEST");
+        if (!strcmp(test, "mean")) return test_mean(dev, queue);
         BOOL groups = strcmp(test, "groups") == 0;
         BOOL unroll = strcmp(test, "unroll") == 0;
         if (unroll) puts("Testing compiler default vs six-way gather unrolling with both reciprocal paths enabled");
