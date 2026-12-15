@@ -1912,6 +1912,18 @@ static int fg_clean(void)
     if (fg_clean_on < 0) fg_clean_on = fg_clean_env();
     return fg_clean_on;
 }
+// WINMAC_METALFX_FG_HITCH_SKIP (default off; "1" enables): bail out of
+// `afterMinimumDuration:` hold on moderate frame hitches (>1.35x EMA and >50 ms)
+// and skip encoding an interpolated frame on severe hitches (>2.0x EMA and >80 ms).
+static int fg_hitch_skip_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("WINMAC_METALFX_FG_HITCH_SKIP");
+        v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+    }
+    return v;
+}
 
 // Gated by `clean`, the switch above. There is no explicit interpolate command; only the interpolation at the
 // present.
@@ -1939,6 +1951,32 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
         @"}\n"
         @"static inline float read_depth(depth2d<float, access::read> d, uint2 p) { return d.read(p); }\n"
         @"static inline float read_depth(texture2d<float, access::read> d, uint2 p) { return d.read(p).r; }\n"
+        @"#if FG_TILED\n"
+        @"// One 16x16 dispatch group plus a three-pixel halo. Repeated edge\n"
+        @"// candidates cannot change the first winner of a strict depth test.\n"
+        @"constant uint tileCount = 22 * 22;\n"
+        @"static inline uint2 tile_pixel(uint2 origin, int i, constant FgSnapArgs &a) {\n"
+        @"    int2 p = int2(origin) + int2(i % 22, i / 22) - 3;\n"
+        @"    return uint2(clamp(p, int2(0), int2(a.w, a.h) - 1));\n"
+        @"}\n"
+        @"template<int radius>\n"
+        @"static inline int nearest(threadgroup const float *tile, int center, float best, uint rev) {\n"
+        @"    int winner = -1;\n"
+        @"    #pragma unroll\n"
+        @"    for (int y = -radius; y <= radius; y++) {\n"
+        @"        #pragma unroll\n"
+        @"        for (int x = -radius; x <= radius; x++) {\n"
+        @"            int i = center + y * 22 + x;\n"
+        @"            float z = tile[i];\n"
+        @"            bool closer = depth_is_closer(z, best, rev);\n"
+        @"            best = select(best, z, closer);\n"
+        @"            winner = select(winner, i, closer);\n"
+        @"        }\n"
+        @"    }\n"
+        @"    return winner;\n"
+        @"}\n"
+        @"#else\n"
+        @"constant uint tileCount = 1;\n"
         @"template<bool motion_first, typename Depth>\n"
         @"static inline float4 repair(Depth src_d, texture2d<float, access::read> src_m,\n"
         @"                           constant FgSnapArgs &a, uint2 gid, bool bad, float best_d, float4 best_m) {\n"
@@ -1967,10 +2005,24 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
         @"    }\n"
         @"    return best_m;\n"
         @"}\n"
+        @"#endif\n"
         @"template<typename Depth>\n"
         @"static inline void snapshot(Depth src_d, texture2d<float, access::read> src_m,\n"
         @"                            texture2d<float, access::write> dst_d, texture2d<float, access::write> dst_m,\n"
-        @"                            constant FgSnapArgs &a, uint2 gid) {\n"
+        @"                            constant FgSnapArgs &a, uint2 gid, threadgroup float *tile) {\n"
+        @"#if FG_TILED\n"
+        @"    uint2 local = gid % 16u, origin = gid - local;\n"
+        @"    if (a.clean != 0u) {\n"
+        @"        // All lanes, including padding on the last group, must reach the barrier.\n"
+        @"        for (uint i = local.y * 16 + local.x; i < tileCount; i += 256) {\n"
+        @"            uint2 p = tile_pixel(origin, i, a);\n"
+        @"            float z = read_depth(src_d, p);\n"
+        @"            bool skip = !isfinite(z) || mv_is_bad(src_m.read(p), a);\n"
+        @"            tile[i] = skip ? (a.depth_rev != 0u ? -FLT_MAX : FLT_MAX) : z;\n"
+        @"        }\n"
+        @"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        @"    }\n"
+        @"#endif\n"
         @"    if (gid.x >= a.w || gid.y >= a.h) return;\n"
         @"    float d0 = read_depth(src_d, gid);\n"
         @"    float d_clean = isfinite(d0) ? d0 : (a.depth_rev != 0u ? 0.0f : 1.0f);\n"
@@ -1981,12 +2033,21 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
         // Vote before valid lanes return. In a solid patch of invalid motion,
         // reject sentinels before fetching depth. Else skip motion reads for
         // neighbors that cannot win. Both paths keep the same tie order.
+        @"#if !FG_TILED\n"
         @"    bool motion_first = simd_all(bad);\n"
+        @"#endif\n"
         @"    if (a.clean == 2u && !bad) { dst_m.write(m0, gid); return; }\n"
         @"    float4 best_m = bad ? float4(0.0f) : m0;\n"
         @"    float best_d = bad ? (a.depth_rev != 0u ? -1.0f : 2.0f) : d_clean;\n"
+        @"#if FG_TILED\n"
+        @"    int center = (local.y + 3) * 22 + local.x + 3;\n"
+        @"    int winner = bad ? nearest<3>(tile, center, best_d, a.depth_rev)\n"
+        @"                     : nearest<1>(tile, center, best_d, a.depth_rev);\n"
+        @"    if (winner >= 0) best_m = src_m.read(tile_pixel(origin, winner, a));\n"
+        @"#else\n"
         @"    if (motion_first) best_m = repair<true>(src_d, src_m, a, gid, bad, best_d, best_m);\n"
         @"    else best_m = repair<false>(src_d, src_m, a, gid, bad, best_d, best_m);\n"
+        @"#endif\n"
         @"    dst_m.write(best_m, gid);\n"
         @"}\n"
         @"kernel void fg_snap_depth_mv(\n"
@@ -1997,7 +2058,8 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
         @"    constant FgSnapArgs &a [[buffer(0)]],\n"
         @"    uint2 gid [[thread_position_in_grid]])\n"
         @"{\n"
-        @"    snapshot(src_d, src_m, dst_d, dst_m, a, gid);\n"
+        @"    threadgroup float tile[tileCount];\n"
+        @"    snapshot(src_d, src_m, dst_d, dst_m, a, gid, tile);\n"
         @"}\n"
         @"kernel void fg_snap_r32f_mv(\n"
         @"    texture2d<float, access::read> src_d [[texture(0)]],\n"
@@ -2007,10 +2069,23 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
         @"    constant FgSnapArgs &a [[buffer(0)]],\n"
         @"    uint2 gid [[thread_position_in_grid]])\n"
         @"{\n"
-        @"    snapshot(src_d, src_m, dst_d, dst_m, a, gid);\n"
+        @"    threadgroup float tile[tileCount];\n"
+        @"    snapshot(src_d, src_m, dst_d, dst_m, a, gid, tile);\n"
         @"}\n";
     NSError *err = nil;
-    id<MTLLibrary> lib = [device newLibraryWithSource:src options:nil error:&err];
+    // The snapshot shader relies on isfinite() for both depth and motion.
+    MTLCompileOptions *options = nil;
+    const char *safe = getenv("WINMAC_METALFX_FG_SAFE_MATH");
+    if (safe && !strcmp(safe, "1")) {
+        options = [MTLCompileOptions new];
+        options.mathMode = MTLMathModeSafe;
+    }
+    const char *tiled = getenv("WINMAC_METALFX_FG_TILED");
+    if (tiled && !strcmp(tiled, "1")) {
+        if (!options) options = [MTLCompileOptions new];
+        options.preprocessorMacros = @{@"FG_TILED": @1};
+    }
+    id<MTLLibrary> lib = [device newLibraryWithSource:src options:options error:&err];
     NSString *names[2] = { @"fg_snap_depth_mv", @"fg_snap_r32f_mv" };
     for (int i = 0; i < 2; i++) {
         id<MTLFunction> fn = lib ? [lib newFunctionWithName:names[i]] : nil;
@@ -2848,6 +2923,29 @@ static NTSTATUS present(void *p)
                             }
                             drawable_interp = nil;
                         } else {
+                            u64 now_fg = now_ns();
+                            double elapsed_s = (fg_prev_time_ns > 0 && now_fg > fg_prev_time_ns)
+                                ? (double)(now_fg - fg_prev_time_ns) * 1e-9 : (1.0 / 30.0);
+                            double prev_ema = fg_ema_dt > 0.0 ? fg_ema_dt : (1.0 / 30.0);
+                            fg_prev_time_ns = now_fg;
+                            if (elapsed_s > 0.25) {
+                                fg_need_reset = 1;
+                                fg_ema_dt = 1.0 / 30.0;
+                            } else {
+                                double clamped_e = elapsed_s < 0.008 ? 0.008 : (elapsed_s > 0.125 ? 0.125 : elapsed_s);
+                                fg_ema_dt = 0.85 * fg_ema_dt + 0.15 * clamped_e;
+                            }
+                            int hitch_skip = fg_hitch_skip_on();
+                            int skip_interp = hitch_skip && elapsed_s > prev_ema * 2.0 && elapsed_s > 0.080;
+                            int bail_hold = hitch_skip && elapsed_s > prev_ema * 1.35 && elapsed_s > 0.050;
+                            if (skip_interp) {
+                                // Severe frame hitch: skip interpolation across a discontinuous
+                                // gap, re-seed history from this frame, and present immediately.
+                                fg_seed_dst = fg_prev_color;
+                                fg_seeded_this_frame = 1;
+                                fg_need_reset = 1;
+                                drawable_interp = nil;
+                            } else {
                             NSMutableArray *fg_retain = [NSMutableArray new];
                             id<MTLTexture> cur_c = mfx_ensure_private_tex(
                                 &fg_curr_color, &fg_curr_w, &fg_curr_h, &fg_curr_fmt, &fg_curr_usage,
@@ -2862,17 +2960,6 @@ static NTSTATUS present(void *p)
                                 if (residency_dirty) { [residency commit]; if (keep_ms() || detach_on()) keep_resident(); residency_dirty = 0; }
                                 os_unfair_lock_unlock(&residency_lock);
 
-                                u64 now_fg = now_ns();
-                                double elapsed_s = (fg_prev_time_ns > 0 && now_fg > fg_prev_time_ns)
-                                    ? (double)(now_fg - fg_prev_time_ns) * 1e-9 : (1.0 / 30.0);
-                                fg_prev_time_ns = now_fg;
-                                if (elapsed_s > 0.25) {
-                                    fg_need_reset = 1;
-                                    fg_ema_dt = 1.0 / 30.0;
-                                } else {
-                                    double clamped_e = elapsed_s < 0.008 ? 0.008 : (elapsed_s > 0.125 ? 0.125 : elapsed_s);
-                                    fg_ema_dt = 0.85 * fg_ema_dt + 0.15 * clamped_e;
-                                }
                                 int clean = fg_clean();
                                 float dt = (clean && fg_snap_dt > 0.0f && isfinite(fg_snap_dt)) ? fg_snap_dt : (float)elapsed_s;
                                 if (dt < 0.004f) dt = 0.004f;
@@ -3023,12 +3110,18 @@ static NTSTATUS present(void *p)
                                 tmp_u = fg_prev_fmt; fg_prev_fmt = fg_curr_fmt; fg_curr_fmt = tmp_u;
                                 tmp_u = fg_prev_usage; fg_prev_usage = fg_curr_usage; fg_curr_usage = tmp_u;
 
-                                fg_paced_real = 1;
-                                fg_pace_dt = half_dt;
+                                if (bail_hold) {
+                                    fg_paced_real = 0;
+                                    fg_pace_dt = 0.0;
+                                } else {
+                                    fg_paced_real = 1;
+                                    fg_pace_dt = half_dt;
+                                }
                                 drawable_interp = nil;
                             } else {
                                 fg_idle(6, "no texture for the frames it works on");
                                 drawable_interp = nil;
+                            }
                             }
                         }
                     } else {
