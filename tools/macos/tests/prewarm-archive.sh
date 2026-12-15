@@ -16,7 +16,11 @@ export WINEPREFIX=${WINEPREFIX:-"$PWD/target/wineprefix-play"} WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b" ROSETTA_ADVERTISE_AVX=1
 export WINMAC_GPU=metal WINEDLLPATH="$PWD/target/metal" WINMAC_METAL_DLL="Z:$PWD/target/metal/x86_64-windows/winmac_metal.dll"
 export WINMAC_MSC_LIB=${WINMAC_MSC_LIB:-"$PWD/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"}
-export WINMAC_CACHE_DIR="Z:$tmp/cache" WINMAC_METAL_CACHE="$tmp/metal"
+# Exercise the Wine path handed to the bridge by WinMac. Either cache
+# environment override would mask a missing default Metal directory.
+unset WINMAC_CACHE_DIR WINMAC_METAL_CACHE
+printf 'cache_dir = "Z:%s/cache"\n' "$tmp" > "$tmp/config.toml"
+export WINMAC_CONFIG="Z:$tmp/config.toml"
 unset WINMAC_PREBUILD_KEYS WINMAC_METAL_NO_CACHE WINMAC_OFFLINE_PIPELINES
 run() {
     "$wine" "$exe" translate --cache --pipelines --jobs 3 "Z:$2" 2>&1 | tee "$tmp/$1.log"
@@ -31,7 +35,7 @@ check_reuse() {
 WINMAC_OFFLINE_PIPELINES=1 run cold "$pack"
 grep -q '0 pipeline archives read' "$tmp/cold.log"
 grep -Eq '^Metal pipelines: .* 0 archive hits, [1-9][0-9]* added, 0 write failures, saved=1$' "$tmp/cold.log"
-files=("$tmp"/metal/*/pipelines-*.metallib)
+files=("$tmp"/cache/metal/*/pipelines-*.metallib)
 for file in "${files[@]}"; do [[ -s "$file" ]]; done
 shasum -a 256 "${files[@]}" > "$tmp/prepared.sha"
 check_reuse cold "$pack"
@@ -39,7 +43,7 @@ if [[ -n $other ]]; then
     # Same translation command, but exercise the gameplay writer and final flush.
     run runtime "$other"
     grep -Eq '^Metal pipelines: .* [1-9][0-9]* added, 0 write failures, saved=1$' "$tmp/runtime.log"
-    for file in "$tmp"/metal/*/pipelines-*.metallib; do [[ -s "$file" ]]; done
+    for file in "$tmp"/cache/metal/*/pipelines-*.metallib; do [[ -s "$file" ]]; done
     check_reuse runtime "$other"
 fi
 shasum -a 256 -c "$tmp/prepared.sha"
