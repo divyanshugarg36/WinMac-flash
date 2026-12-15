@@ -96,13 +96,13 @@ To quit: the game's own menu, or close the window. If it hangs:
 | Backend | Native Metal (`WINMAC_GPU=metal`), Series S console profile |
 | Output size | The game's own (1920x1080 on Series S); the window fits the screen. `WINMAC_OUTPUT=1280x720` (or `1664x936`) sets another (`docs/tuning.md`); `RAYS=compute` at 1280x720 is the fastest ray-traced setup |
 | Render size | Balanced (58%, 1120×624 at 1080p on the supported build), scaled up by MetalFX temporal. `WINMAC_UPSCALER_MODE=quality` restores the game's own render size |
-| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh tools/macos/fsr4/install.sh` once, or WinMac.app's **System → FSR 4 upscaler**, about 120 MB outside the checkout, then `WINMAC_FSR4=1`; WinMac.app uses it by default once installed on M5; on M1 to M4 it is experimental and chosen on **Graphics → Upscaler**). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`tools/macos/fsr4/README.md`) |
+| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh tools/macos/fsr4/install.sh` once, or WinMac.app's **System → FSR 4 upscaler**, about 120 MB outside the checkout, then `WINMAC_FSR4=1`; WinMac.app uses it by default once installed, on M1 to M4 as well, where it costs more GPU time than on M5). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`tools/macos/fsr4/README.md`) |
 | Frame generation | On (macOS 26 or newer): MetalFX makes a frame between every two, with motion clean-up |
 | Lighting | The stand-in lighting: the game's translated shaders with an even fill light. `RAYS=compute` gives the game's own ray-traced lighting with eight bundled compute helpers. Use `RAYS=1` for hardware ray tracing with the bundled tracing pack. |
 | Quality levels | The game's own for every setting |
 | Frame-rate counter | On |
 | Controls | PC keyboard and mouse; click the window to capture the mouse, F6 or Option+Esc releases it; left / right click are the triggers; game pads work |
-| Memory | On Macs with 32 GB or less, Metal may hold 45 % of memory; use `WINMAC_SET=16gb` on a 16 GB Mac |
+| Memory | On Macs with 32 GB or less, empty Metal heaps are given back at once past 45 % of memory (not a cap); use `WINMAC_SET=16gb` on a 16 GB Mac, which also gives unused textures up near the device's working set (`WINMAC_METAL_GOVERNOR=1`) |
 
 ## Tuning
 

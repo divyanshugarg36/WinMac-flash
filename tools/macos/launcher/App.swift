@@ -75,11 +75,11 @@ struct Launcher: View {
                             .background(item == page ? mint.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
                     }.buttonStyle(.plain).foregroundStyle(item == page ? mint : .white.opacity(0.78))
                 }
-                // Links, not pages: the website, then Support with its two ways to give attached under it.
-                Link(destination: URL(string: "https://sahib.win")!) {
+                // Links, not pages: the community server, then Support with its two ways to give attached under it.
+                Link(destination: URL(string: "https://fluxer.gg/z1ZmC3sG")!) {
                     HStack(spacing: 10) {
-                        Image(systemName: "globe").frame(width: 22)
-                        Text("Website")
+                        Image(systemName: "person.2").frame(width: 22)
+                        Text("Community")
                         Spacer()
                         Image(systemName: "arrow.up.right").font(.caption)
                     }.padding(12).contentShape(Rectangle())
@@ -216,11 +216,13 @@ struct Launcher: View {
                         }
                     )) {
                         let fsr = opt.id != upscaler.id || s.fsrInstalled
+                        let grid = opt.id != upscaler.id || s.fsrReducedGrid
                         Text(opt.id == upscaler.id ? s.settings.upscalerDefault(fsrInstalled: fsr) : opt.defaultLabel).tag(nil as String?)
                         ForEach(opt.id == upscaler.id ? s.settings.upscalerChoices : opt.choices, id: \.0) { value, label in
-                            Text(s.settings.upscalerLabel(value, label, fsrInstalled: fsr)).tag(Optional(value))
+                            Text(s.settings.upscalerLabel(value, label, fsrInstalled: fsr, reducedGrid: grid)).tag(Optional(value))
                                 .disabled((opt.id == "WINMAC_OUTPUT" && !s.settings.supportsOutput(value))
-                                          || (!fsr && value.hasPrefix("fsr4-")))
+                                          || (!fsr && value.hasPrefix("fsr4-"))
+                                          || (!grid && Settings.needsReducedGrid(value)))
                         }
                     }.labelsHidden().frame(width: 175).disabled(!active.contains(opt.id))
                 }.help(opt.id)
@@ -373,6 +375,12 @@ struct Launcher: View {
                     Button("Tuning guide") { openFile("docs/tuning.md") }
                     Button("View session") { page = .session }
                 }
+            }
+            heading("Community")
+            Panel {
+                Text("Ask questions, share results and follow development with other players on the WinMac community server on Fluxer.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Link("Join the community on Fluxer ↗", destination: URL(string: "https://fluxer.gg/z1ZmC3sG")!)
             }
         }
     }

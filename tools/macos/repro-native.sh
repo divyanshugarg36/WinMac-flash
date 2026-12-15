@@ -9,7 +9,8 @@ exe="$1"; shift
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # WINMAC_FSR4=1 (or 412): FSR 4.1.2 INT8 Lite upscales in MetalFX temporal's place (tools/macos/fsr4/README.md). It
 # needs the optional bridge in target/metal-fsr4 and its runtime folder, which sh tools/macos/fsr4/install.sh makes.
-# WINMAC_FSR4_MODE picks the model (lite, lite-pixfix, full, full-exact, full-lossy). An explicit BRIDGE_DIR or
+# WINMAC_FSR4_MODE picks the model (lite, lite-pixfix, full, full-exact, full-lossy, and lite-rg and full-rg with
+# the port's v4.7 release). An explicit BRIDGE_DIR or
 # WINMAC_METAL_DLL still wins.
 case "${WINMAC_FSR4:-0}" in
     1|412)
@@ -25,7 +26,10 @@ case "${WINMAC_FSR4:-0}" in
                 echo "repro-native: FSR 4 is not installed (WinMac.app: System, FSR 4 upscaler; or sh tools/macos/fsr4/install.sh); MetalFX temporal upscales" >&2
             fi
         fi
-        export WINMAC_FSR4_ROOT="${WINMAC_FSR4_ROOT:-$HOME/Library/Application Support/fsr4-native-macos}"
+        # The runtime folder install.sh built the bridge against (an install from before it noted one used the
+        # folder below).
+        fsr_root=$(cat "$REPO/target/metal-fsr4/fsr4-root" 2>/dev/null || true)
+        export WINMAC_FSR4_ROOT="${WINMAC_FSR4_ROOT:-${fsr_root:-$HOME/Library/Application Support/fsr4-native-macos}}"
         ;;
 esac
 BRIDGE_DIR="${BRIDGE_DIR:-metal}"                       # a folder under target/ made by tools/macos/metal-bridge.sh

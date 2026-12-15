@@ -44,7 +44,17 @@ if [[ -e .git ]]; then
         fail "Commit or stash your changes before updating."
     git fetch --no-tags https://github.com/sahib453/WinMac.git "refs/tags/$tag"
     commit=$(git rev-parse 'FETCH_HEAD^{commit}')
-    git merge-base --is-ancestor HEAD "$commit" || fail "This checkout has diverged. Update it manually."
+    if git merge-base --is-ancestor "$commit" HEAD; then
+        # The checkout holds this release already (it was pulled, or is past it) and only the launcher is older. The
+        # release's app and bridges would be older than the sources here, so the launcher is built from these sources
+        # and nothing of the release is installed.
+        [[ -f "Build Launcher.command" ]] && bash "./Build Launcher.command" > "$work/launcher.log" 2>&1 ||
+            fail "This checkout already has $tag, but its launcher could not be built. Run Build Launcher.command."
+        finished=yes
+        exit 0
+    fi
+    git merge-base --is-ancestor HEAD "$commit" ||
+        fail "This checkout has commits that $tag does not. Update it manually (git pull)."
 else
     shopt -s dotglob nullglob
     for entry in "$stage"/*; do
@@ -68,6 +78,11 @@ fi
 # The optional FSR 4 bridge, where it is installed: built again from the new sources against the same runtime
 # folder. If it cannot be built the update goes on, and the launcher offers to install FSR 4 again.
 fsr="$HOME/Library/Application Support/fsr4-native-macos"
+# install.sh notes the folder it used beside the bridge. An install from before that used the folder above.
+if [[ ! -L target && ! -L target/metal-fsr4 && -f target/metal-fsr4/fsr4-root && ! -L target/metal-fsr4/fsr4-root ]]; then
+    IFS= read -r noted < target/metal-fsr4/fsr4-root || true
+    [[ $noted != /* ]] || fsr=$noted
+fi
 if [[ ! -L target && ! -L target/metal-fsr4 &&
       ! -L target/metal-fsr4/x86_64-unix && ! -L target/metal-fsr4/x86_64-windows &&
       -s target/metal-fsr4/x86_64-windows/winmac_metal.dll && -d $fsr/src ]]; then
