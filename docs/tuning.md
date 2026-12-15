@@ -131,7 +131,16 @@ This startup option uses the FidelityFX render-size function on the supported ex
 
 For experiments, `WINMAC_UPSCALER_MODE` also accepts `50%` and whole percentages from `58%` through `66%`. For a little more detail, `RAYS=1 WINMAC_UPSCALER_MODE=60%` requests 1152×656 at 1080p output. Include the percent sign. `balanced` is equivalent to `58%`. `quality` keeps the original size, which is slightly higher than `66%`.
 
-### Opt-in M1 and M2 profile
+### Screen-probe reflections on Metal
+
+If reflective surfaces show colored speckles or bright flashes, try
+`WINMAC_METAL_INIT_PROBE_RAYS=1` (off by default). When the BVH builder
+is inactive and `WINMAC_RAY_SKIP` omits ray activation, this initializes
+the reused direction buffer before the screen probes evaluate ray requests.
+Both reflection outputs remain enabled. Look for `Metal initialized probe
+ray directions` in the log. Omit the switch for a control run.
+
+### Experimental M1 and M2 profile
 
 Experimental. One 16 GB M2 Pro run with frame generation enabled recorded
 a GPU address fault and slowed to 3.6 FPS. The cause is unresolved. Keep
@@ -324,7 +333,14 @@ compare the shader paths on synthetic data. Ray-traced lighting is unaffected.
 | `WINMAC_EARLY_CACHED` | `1` | Pipelines started early make their programs from the Metal cache only; the others wait for the draw that asks for them. `0` converts them too |
 | `WINMAC_CROWD_DENSITY` | `0.5` | How much of the title's own crowd is about, 0 to 1.5 (`0.5` or `50%`). `1` is the title's own |
 | `WINMAC_TRAFFIC_DENSITY` | `0.5` | The same for vehicles, on the road and parked |
+| `WINMAC_WAIT_FOR_CULL` | off | Set to `1` if distant scenery blinks out for a frame. Waits for the GPU before meshlet culling, which can reduce FPS. An explicit `WINMAC_DRAIN_BEFORE` overrides it, including an empty value. |
 | `WINMAC_DRAW_SCALE` | `0.7` | How far the world's detail is drawn, as a part of the title's own, 0.2 to 1.5. Lower is lighter, and far things appear later. `1` leaves it alone |
+| `WINMAC_DEPTH_OF_FIELD` | `1` | `0` leaves depth of field out: the programs that work out a pixel's circle of confusion make it 0, so the whole picture stays in focus, backgrounds in cutscenes and when aiming included. 12 programs in the supported build |
+| `WINMAC_DARK_EDGES` | `1` | `0` leaves out the screen gradient behind the dark screen edges (at night the top of the picture is multiplied by 0.1 and the bottom by 0.3), in the composite and in the local-exposure grid's copy of it together. 7 programs |
+| `WINMAC_VIGNETTE` | `1` | `0` leaves out the composite's vignette, the darker corners. 13 programs |
+| `WINMAC_HEAT_HAZE` | `1` | `0` takes the early composite's and the in-scattering programs' own no-heat-haze path: no shimmer, with the sky and haze kept. 6 programs |
+
+**Screen effects.** The last four rows are VODKA's screen-effect rows (github.com/skuza-oss/vodka, from Darner), ported in `crates/winmac-shader/src/emit/postfx.rs`: the console code of a program is patched before translation, and only where it has exactly the shape looked for. A switch that is off translates only the programs it changes again, under keys of their own; every other program keeps its translation. In WinMac.app they are **Graphics → Screen effects**, and a change applies on the next start. To check a cache's programs: `WINMAC_TEST_POSTFX_DIR=<cache>/shader-containers cargo test --release -p winmac-shader --lib postfx::tests::real_containers -- --ignored --nocapture`.
 
 **Textures packed in BCPack.** Many of the title's textures are stored in Microsoft's BCPack format. WinMac unpacks them with the format's constant tables, built in (`crates/winmac-formats/src/bcpack-tables.bin`). `WINMAC_BCPACK_TABLES=<file>` reads another copy of the tables instead (a macOS or `Z:\...` path); you should not need it.
 
