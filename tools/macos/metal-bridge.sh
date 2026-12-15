@@ -5320,11 +5320,25 @@ static const char *AMBIENT_SOURCE =
     // iteration changes which texel round(o) selects near half pixels.
     "#if AMBIENT_UNROLL_AO\n"
     "#pragma clang loop unroll_count(12)\n"
+    "#elif AMBIENT_OCCLUSION_UNROLL\n"
+    // Binary32 results of sqrt((i + 0.5) / 12) in the rolled Metal loop on M2 Pro.
+    // Constant folding the expression changes some radii by one ULP, moving
+    // samples across pixel boundaries when the offset rounds to an integer.
+    "            constexpr float radii[N] = {\n"
+    "                0.20412415f, 0.35355338f, 0.45643547f, 0.5400617f,\n"
+    "                0.61237246f, 0.6770032f, 0.7359801f, 0.7905694f,\n"
+    "                0.84162545f, 0.8897566f, 0.9354143f, 0.978945f };\n"
+    "#pragma clang loop unroll(full)\n"
     "#endif\n"
     "            for (int i = 0; i < N; i++) {\n"
     "#if AMBIENT_UNROLL_AO\n"
     "                float a = float(i) * spiral.x + noise * 6.2831853f;\n"
     "                float2 o = float2(cos(a), sin(a)) * (sqrt((float(i) + 0.5f) / spiral.y) * px);\n"
+    "#elif AMBIENT_OCCLUSION_UNROLL\n"
+    // Noise is nonnegative. abs keeps the phase product rounded separately
+    // even at i == 1, where the compiler can contract the other multiply.
+    "                float a = fma(float(i), 2.399963f, abs(noise * 6.2831853f));\n"
+    "                float2 o = float2(cos(a), sin(a)) * (radii[i] * px);\n"
     "#else\n"
     "                float a = float(i) * 2.399963f + noise * 6.2831853f;\n"
     "                float2 o = float2(cos(a), sin(a)) * (sqrt((float(i) + 0.5f) / float(N)) * px);\n"
@@ -5479,6 +5493,9 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
         if (reuse && !strcmp(reuse, "1") && made[3] && made[4]) {
             NSMutableDictionary *macros = [co.preprocessorMacros mutableCopy];
             macros[@"AMBIENT_DEPTH_CACHE"] = @1;
+            const char *occlusion = getenv("WINMAC_METAL_AMBIENT_OCCLUSION_UNROLL");
+            BOOL unrollOcclusion = !ambient_unroll_ao && (occlusion ? !strcmp(occlusion, "1") : [device.name isEqualToString:@"Apple M2 Pro"]);
+            macros[@"AMBIENT_OCCLUSION_UNROLL"] = @(useShade && unrollOcclusion);
             co.preprocessorMacros = macros;
             id<MTLLibrary> cached = [device newLibraryWithSource:[NSString stringWithUTF8String:AMBIENT_SOURCE] options:co error:&e];
             id<MTLFunction> gather = [cached newFunctionWithName:names[3]];
