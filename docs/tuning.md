@@ -160,10 +160,17 @@ For a frame generation check, look for `MetalFX Frame Generation active`.
 The bridge logs each missing input once. A missing temporal snapshot in a
 menu and a history reset when entering the world can precede activation.
 
-On M2 the profile also sets `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=2`.
-This puts a fence before an indirect dispatch when earlier GPU work may
-have written its arguments. It can increase frame time. Set the variable
-to `1` to compare the usual scheduling on the same scene.
+On M2 the profile sets `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=4`.
+It keeps the mode 2 fence after a barrier. On a pipeline change it skips
+the fence only when consecutive single-record indirect dispatches read
+the same argument buffer. This assumes the title marks any intervening
+write to that buffer with a barrier. Return to `2` if objects disappear,
+lighting flickers or the GPU reports an error.
+
+With `WINMAC_METAL_CPU_TIMES=1`, the five-second indirect dispatch report
+includes the number of encoder splits caused solely by a pipeline switch.
+A split after an explicit barrier counts toward the total only, even if
+the pipeline also changed.
 
 ### Output size (`WINMAC_OUTPUT`)
 
@@ -262,7 +269,7 @@ compare the shader paths on synthetic data. Ray-traced lighting is unaffected.
 | Variable | Default | Effect |
 |---|---|---|
 | `WINMAC_FIDELITYFX_METALFX` | `temporal` | `spatial`, `bilinear`, or `0` for the title's own upscaler |
-| `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE` | `1` | For a single uncounted indirect dispatch, `0` clamps the arguments and `1` uses them directly. After compute work, `2` also starts a fresh encoder on a barrier or pipeline change. Experimental `3` keeps that fence only after a barrier. Use `2` if a producer changes pipelines without a barrier and the next dispatch reads stale arguments. |
+| `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE` | `1` | For a single uncounted indirect dispatch, `0` clamps the arguments and `1` uses them directly. After compute work, `2` also starts a fresh encoder on a barrier or pipeline change. Experimental `3` keeps that fence only after a barrier. The M2 profile uses `4`, which also fences pipeline changes unless consecutive indirect dispatches use the same argument buffer. Use `2` if a producer changes pipelines without a barrier and the next dispatch reads stale arguments. |
 | `WINMAC_FSR4` | off; WinMac.app: on once installed on M5, a choice on M1 to M4 (experimental) | `1`: AMD's FSR 4 upscales in MetalFX temporal's place, which keeps thin things such as wires whole in motion. Optional: WinMac.app's **System → FSR 4 upscaler → Install FSR 4**, or `sh tools/macos/fsr4/install.sh`, sets it up once ([tools/macos/fsr4/README.md](../tools/macos/fsr4/README.md)). Frame generation works with it as with MetalFX temporal. Needs 1920×1080 output |
 | `WINMAC_FSR4_MODE` | `lite` | The FSR 4 model: `lite` (4.1.2 INT8 Lite), `lite-pixfix` (Lite with the port's pixelization fix), `full` (the 4.1.1 model), `full-exact` (the same with exact math), `full-lossy` (the 4.1.1 model on fewer frames). The full models cost more GPU time |
 | `WINMAC_METALFX_FG` | `1` | MetalFX frame generation; `0` off |
