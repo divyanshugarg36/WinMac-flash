@@ -164,6 +164,7 @@ static BOOL ambient_unroll_ao;
 static id<MTLBuffer> ambient_depth;
 static id<MTLComputePipelineState> cached_gather, cached_raise;
 static MTLSize cached_raise_threads;
+static BOOL ambient_simd_mean;
 static BOOL ambient_large_groups; // initialized by ambient_pipeline's dispatch_once
 
 // More batch files than this at the start: they are all removed and the archive starts again (macOS keeps compiled
@@ -5204,12 +5205,28 @@ static const char *AMBIENT_SOURCE =
     "    cells[at.y * CX + at.x] = float4(sum / 25.0f, 1.0f);\n"
     "}\n"
     "kernel void ambient_mean(device float4 *cells [[buffer(0)]], constant AmbientSet &s [[buffer(2)]],\n"
-    "                         texture2d<float, access::read> sky [[texture(2)]]) {\n"
+    "                         texture2d<float, access::read> sky [[texture(2)]],\n"
+    "                         uint lane [[thread_index_in_simdgroup]], uint width [[threads_per_simdgroup]]) {\n"
     "    float3 sum = float3(0.0f);\n"
+    "#if AMBIENT_SIMD_MEAN\n"
+    "    for (uint i = lane; i < CELLS; i += width) sum += cells[i].xyz;\n"
+    "    sum = simd_sum(sum);\n"
+    "    if (lane != 0) return;\n"
+    "#else\n"
     "    for (uint i = 0; i < CELLS; i++) sum += cells[i].xyz;\n"
+    "#endif\n"
     "    float4 was = cells[CELLS];\n"
     "    float3 mean = sum / float(CELLS);\n"
     "    float a = max(luma(mean), 1e-5f), b = max(luma(was.xyz), 1e-5f);\n"
+    "#if AMBIENT_SIMD_MEAN\n"
+    "    // Recheck close calls in the original order to reduce false history resets.\n"
+    "    if (s.jump > 0.0f && abs(max(a / b, b / a) - s.jump) <= 0.0005f * s.jump) {\n"
+    "        sum = float3(0.0f);\n"
+    "        for (uint i = 0; i < CELLS; i++) sum += cells[i].xyz;\n"
+    "        mean = sum / float(CELLS);\n"
+    "        a = max(luma(mean), 1e-5f);\n"
+    "    }\n"
+    "#endif\n"
     "    bool jumped = s.jump > 0.0f && max(a / b, b / a) > s.jump;\n"
     "    float age = 0.001f;\n"
     "    if (was.w > 0.0f && !jumped && all(isfinite(was.xyz))) { age = was.w + s.dt; mean = mix(was.xyz, mean, s.follow); }\n"
@@ -5465,9 +5482,11 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
         BOOL useUnroll = unroll && !strcmp(unroll, "1");
         const char *ao = getenv("WINMAC_METAL_AMBIENT_UNROLL_AO");
         ambient_unroll_ao = ao && !strcmp(ao, "1");
+        const char *simdMean = getenv("WINMAC_METAL_AMBIENT_SIMD_MEAN");
+        ambient_simd_mean = simdMean && !strcmp(simdMean, "1");
         co.preprocessorMacros = @{@"AMBIENT_RECIP": @(useRecip ? 1 : 0), @"AMBIENT_SHADE": @(useShade ? 1 : 0),
                                   @"AMBIENT_UNROLL_AO": @(ambient_unroll_ao),
-                                  @"AMBIENT_UNROLL": @(useUnroll ? 1 : 0)};
+                                  @"AMBIENT_UNROLL": @(useUnroll ? 1 : 0), @"AMBIENT_SIMD_MEAN": @(ambient_simd_mean)};
         if (useUnroll)
             fprintf(stderr, "winmac_metal: ambient gather unroll count 6 (WINMAC_METAL_AMBIENT_UNROLL=1)\n");
         if (useShade)
@@ -7893,7 +7912,10 @@ static NTSTATUS submit(void *p)
                 // ambient_raise bounds-checks the last partial row and column.
                 MTLSize groups = MTLSizeMake(o[4], o[5], o[6]);
                 MTLSize threads = tgs[o[0]];
-                if (use_depth && cached_raise_threads.width) {
+                // Exactly one SIMD group reduces all cells. Only lane zero updates history.
+                if (o[0] == 1 && ambient_simd_mean) {
+                    threads.width = ap.threadExecutionWidth;
+                } else if (use_depth && cached_raise_threads.width) {
                     threads = cached_raise_threads;
                     groups.width = (groups.width * 8 + threads.width - 1) / threads.width;
                     groups.height = (groups.height * 8 + threads.height - 1) / threads.height;
