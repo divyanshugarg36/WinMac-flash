@@ -4,6 +4,8 @@ This fork focuses on improving performance on older Apple Silicon Macs and reduc
 
 Development happens on `fork`, the default branch. We keep [`main`](https://github.com/froziiik/winmac-light/tree/main) as a reference for the original WinMac code.
 
+[Reproduce the Light fork and test its fastest settings](docs/LIGHT.md) · Includes commands for people and agents.
+
 ![WinMac: a program window above the layers WinMac, Wine with D3DMetal, Metal and Apple Silicon](docs/images/banner.svg)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)

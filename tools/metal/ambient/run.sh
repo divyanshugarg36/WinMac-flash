@@ -55,10 +55,10 @@ int main(void) {
         BOOL profile = strcmp(test, "profile") == 0;
         BOOL cached = strcmp(test, "ao-cached") == 0;
         BOOL ao = cached || strcmp(test, "ao") == 0;
+        BOOL occlusion = strcmp(test, "occlusion") == 0;
         if (profile) puts("Testing original shading against the optimized lighting profile");
         else if (ao) printf("Testing 12-way shading loop unrolling (%s)\n", test);
-        BOOL occlusion = strcmp(test, "occlusion") == 0;
-        if (occlusion) printf("Testing cached 32x32 shading with and without occlusion unrolling on %s\n", dev.name.UTF8String);
+        else if (occlusion) printf("Testing cached 32x32 shading with and without occlusion unrolling on %s\n", dev.name.UTF8String);
         else if (unroll) puts("Testing compiler default vs six-way gather unrolling with both reciprocal paths enabled");
         else if (groups) puts("Testing 8x8 vs 32x32 shading with both reciprocal paths enabled");
         else printf("Testing %s against original arithmetic\n", test);
@@ -68,7 +68,7 @@ int main(void) {
             co.mathMode = MTLMathModeSafe;
             if (mode || groups || unroll || occlusion || ao) co.preprocessorMacros = @{
                 @"AMBIENT_DEPTH_CACHE": @(occlusion || cached || (profile && mode)),
-                @"AMBIENT_UNROLL_AO": @((occlusion || ao || profile) && mode),
+                @"AMBIENT_UNROLL_AO": @((ao || profile) && mode),
                 @"AMBIENT_UNROLL": @(occlusion || ao || profile || (unroll && mode)),
                 @"AMBIENT_OCCLUSION_UNROLL": @(occlusion && mode),
                 @"AMBIENT_RECIP": @(strcmp(test, "shade") != 0 ? 1 : 0),

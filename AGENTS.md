@@ -1,5 +1,7 @@
 # Notes for AI agents
 
+For Light fork setup, performance experiments and verification, follow [docs/LIGHT.md](docs/LIGHT.md).
+
 You are helping someone set up and run WinMac, a compatibility layer that runs an Xbox Series title they own on
 an Apple Silicon Mac (CrossOver Wine + Rosetta + a native Metal backend). This file is what you need to do that
 well. The README and `docs/tuning.md` have the details.
