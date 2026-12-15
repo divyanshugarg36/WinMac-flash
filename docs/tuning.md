@@ -125,7 +125,7 @@ At 1920×1080 output this asks the game for 1120×624 internal rendering instead
 
 This startup option uses the FidelityFX render-size function on the supported executable. It checks the executable hash and function entry before installing the hook. Other builds keep their own dimensions. The balanced size is 58% per side rounded to 16 pixels, capped at the game's own size. Check `MetalFX upscaling first dispatch` in the log to verify input and output dimensions.
 
-For experiments, `WINMAC_UPSCALER_MODE` also accepts whole percentages from `58%` through `66%`. For a little more detail, `RAYS=1 WINMAC_UPSCALER_MODE=60%` requests 1152×656 at 1080p output. Include the percent sign. `balanced` is equivalent to `58%`. `quality` keeps the original size, which is slightly higher than `66%`.
+For experiments, `WINMAC_UPSCALER_MODE` also accepts `50%` and whole percentages from `58%` through `66%`. For a little more detail, `RAYS=1 WINMAC_UPSCALER_MODE=60%` requests 1152×656 at 1080p output. Include the percent sign. `balanced` is equivalent to `58%`. `quality` keeps the original size, which is slightly higher than `66%`.
 
 ### Experimental M1 and M2 profile
 
@@ -141,6 +141,12 @@ Render quality, frame generation and memory settings keep their usual
 defaults. A new output size may need several starts to warm the shader cache.
 The profile is off by default. Other families and unavailable probes leave
 the launcher defaults unchanged. Omit `WINMAC_APPLE78` to turn it off.
+
+For a lighter scene, replace `WINMAC_APPLE78=1` with `WINMAC_APPLE78=fast`.
+It adds `WINMAC_UPSCALER_MODE=50%` (640×368 at 720p on the supported build),
+`WINMAC_DRAW_SCALE=0.4`, `WINMAC_CROWD_DENSITY=0.25` and
+`WINMAC_TRAFFIC_DENSITY=0.25`. Expect softer detail, more visible pop-in
+and fewer pedestrians and vehicles. Explicit values still win.
 
 On M2 the profile also sets `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=2`.
 This puts a fence before an indirect dispatch when earlier GPU work may
