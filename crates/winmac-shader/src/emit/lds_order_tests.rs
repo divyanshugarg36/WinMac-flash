@@ -18,6 +18,7 @@ const S_ENDPGM: u32 = 0xBF81_0000;
 const S_WAITCNT_LGKM: u32 = 0xBF8C_C07F;
 const EXEC: u8 = 126;
 const ORDER: Mac = Mac {
+    native_metal: false,
     early_depth: false,
     lock_helpers: false,
     lock_keys: false,
@@ -30,6 +31,7 @@ const ORDER: Mac = Mac {
     across: false,
     wide_loads: false,
     f16_host: false,
+    native_f16_rne: false,
     quad_swap: false,
     bvh_miss: false,
     bvh_branch: 0,

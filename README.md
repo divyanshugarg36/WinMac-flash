@@ -214,6 +214,27 @@ Frame generation (on by default, macOS 26) doubles the frames shown in every mod
 
 ---
 
+## Known issues and fixes
+
+### Distant trees and buildings blink in and out
+
+On some Macs (reported on M3 Max and M4 Max), far trees, forests and buildings vanish or appear for a single frame, about once a second, also when the camera is still. The fix is off by default because it lowers the frame rate on other Macs. Turn it on in one of these ways:
+
+- **WinMac.app:** **World detail → Scenery flicker fix → On**.
+- **Command line:** put `WINMAC_WAIT_FOR_CULL=1` in front of the launcher:
+
+  ```bash
+  WINMAC_WAIT_FOR_CULL=1 tools/macos/repro-native.sh "/path/to/<title executable>.exe"
+  ```
+
+- **v0.1.8 and older**, which do not have that switch: use `WINMAC_DRAIN_BEFORE=4fb41636` in the same place. It does the same thing.
+
+What it costs: nothing measurable on an M3 Max (24.1 fps with it, 21 to 26 fps without). On a 24 GB M5 Pro with hardware rays, FSR 4 and frame generation at 1920x1080, it took the game from 25.1 fps to between 20.7 and 22.1 fps. If you do not see the blinking, leave it off.
+
+More symptoms and the switches for them: [tuning guide, "When something is wrong"](docs/tuning.md#8-when-something-is-wrong).
+
+---
+
 ## Testing it yourself
 
 Every command runs from the WinMac folder. Put your game's executable in a variable once (a macOS path; the launchers turn it into Wine's `Z:` path):
@@ -299,6 +320,10 @@ Open **WinMac.app → Controls → View and edit…** to change keyboard, mouse 
 For the controls from before PR #21, select **Controls → Control layout → Xbox (pre-PR #21)** or set `WINMAC_KEYMAP=xbox`. This restores Xbox prompts, the fixed key layout, stick-based mouse look and F8 for mouse release. The separate Legacy layout remains available.
 
 Pair a DualSense, DualShock 4, Xbox or other SDL-compatible pad with macOS. Select **Controls → Button prompts** for PlayStation, Xbox or Nintendo icons. See [Game controllers](docs/macos.md#game-controllers) for setup and troubleshooting.
+
+On Metal, open **Controls** and choose **Configure…** next to **DualSense** under **Control layout**
+for [native DualSense input and feedback](docs/dualsense.md) over USB or Bluetooth.
+The experimental controller speaker and audio-based grip effects require USB.
 
 ---
 
