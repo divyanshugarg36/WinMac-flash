@@ -224,12 +224,12 @@ static RENDER_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 static RENDER_PERCENT: OnceLock<i32> = OnceLock::new();
 
-// The fast profile adds one half-resolution step below balanced.
+// From half size (FSR 4's Performance ratio; FSR 4 Lite's GPU check passes 960x544 -> 1920x1080) up to the title's
+// quality scale. Balanced is 58%; below it the game runs faster on GPU-bound Macs and looks softer.
 fn render_percent(mode: &str) -> Option<i32> {
     match mode.trim() {
         "balanced" => Some(58),
-        "50%" => Some(50),
-        mode => mode.strip_suffix('%')?.parse().ok().filter(|p| (58..=66).contains(p)),
+        mode => mode.strip_suffix('%')?.parse().ok().filter(|p| (50..=66).contains(p)),
     }
 }
 
@@ -269,7 +269,7 @@ pub fn render_mode(base: usize, hash: &str) {
         return;
     }
     let Some(percent) = render_percent(&mode) else {
-        tracing::warn!("WINMAC_UPSCALER_MODE accepts balanced, quality, 50% or 58% through 66%, keeping the title's size");
+        tracing::warn!("WINMAC_UPSCALER_MODE accepts balanced, quality or 50% through 66%, keeping the title's size");
         return;
     };
     if hash != "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93" {
@@ -297,12 +297,10 @@ fn balanced_render_dimensions() {
 #[test]
 fn render_percent_is_bounded_and_grid_aligned() {
     assert_eq!(render_percent("balanced"), Some(58));
-    let half = render_percent("50%").unwrap();
-    assert_eq!((scaled_side(1280, half), scaled_side(720, half)), (640, 368));
-    for invalid in ["quality", "49%", "51%", "57%", "67%", "65", "0.65", ""] {
+    for invalid in ["quality", "49%", "67%", "65", "0.65", ""] {
         assert_eq!(render_percent(invalid), None);
     }
-    for (mode, expected) in [("58%", (1120, 624)), ("62%", (1184, 672)), ("65%", (1248, 704)), ("66%", (1264, 720))] {
+    for (mode, expected) in [("50%", (960, 544)), ("52%", (992, 560)), ("54%", (1040, 576)), ("58%", (1120, 624)), ("62%", (1184, 672)), ("65%", (1248, 704)), ("66%", (1264, 720))] {
         let p = render_percent(mode).unwrap();
         assert_eq!((scaled_side(1920, p), scaled_side(1080, p)), expected);
     }
