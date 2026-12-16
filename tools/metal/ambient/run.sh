@@ -12,9 +12,7 @@ mkdir -p target/metal
     echo '#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>'
-    sed -n '/^static const char \*AMBIENT_SOURCE =/,/^static id<MTLComputePipelineState> ambient_pipeline/{
-        /^static id<MTLComputePipelineState>/!p
-    }' tools/macos/metal-bridge.sh
+    cat tools/metal/bridge/ambient-source.h
     cat <<'OBJC'
 enum { W = 1280, H = 720, POINT_FLOATS = 160*90*12, CELLS = 64*36, SAMPLES = 21, COPIES = 4 };
 
@@ -53,11 +51,11 @@ int main(void) {
         BOOL groups = strcmp(test, "groups") == 0;
         BOOL unroll = strcmp(test, "unroll") == 0;
         BOOL profile = strcmp(test, "profile") == 0;
-        BOOL cached = strcmp(test, "ao-cached") == 0;
-        BOOL ao = cached || strcmp(test, "ao") == 0;
         BOOL occlusion = strcmp(test, "occlusion") == 0;
+        BOOL cached = occlusion || strcmp(test, "ao-cached") == 0;
+        BOOL ao = strcmp(test, "ao") == 0 || strcmp(test, "ao-cached") == 0;
         if (profile) puts("Testing original shading against the optimized lighting profile");
-        else if (ao) printf("Testing 12-way shading loop unrolling (%s)\n", test);
+        else if (ao) printf("Testing runtime spiral unrolling (%s)\n", test);
         else if (occlusion) printf("Testing cached 32x32 shading with and without occlusion unrolling on %s\n", dev.name.UTF8String);
         else if (unroll) puts("Testing compiler default vs six-way gather unrolling with both reciprocal paths enabled");
         else if (groups) puts("Testing 8x8 vs 32x32 shading with both reciprocal paths enabled");
@@ -66,10 +64,10 @@ int main(void) {
             NSError *err = nil;
             MTLCompileOptions *co = [MTLCompileOptions new];
             co.mathMode = MTLMathModeSafe;
-            if (mode || groups || unroll || occlusion || ao) co.preprocessorMacros = @{
-                @"AMBIENT_DEPTH_CACHE": @(occlusion || cached || (profile && mode)),
+            if (mode || groups || unroll || ao || occlusion) co.preprocessorMacros = @{
+                @"AMBIENT_UNROLL": @(ao || occlusion || profile || (unroll && mode)),
+                @"AMBIENT_DEPTH_CACHE": @(cached || (profile && mode)),
                 @"AMBIENT_UNROLL_AO": @((ao || profile) && mode),
-                @"AMBIENT_UNROLL": @(occlusion || ao || profile || (unroll && mode)),
                 @"AMBIENT_OCCLUSION_UNROLL": @(occlusion && mode),
                 @"AMBIENT_RECIP": @(strcmp(test, "shade") != 0 ? 1 : 0),
                 @"AMBIENT_SHADE": @(strcmp(test, "gather") != 0 ? 1 : 0)
@@ -80,20 +78,16 @@ int main(void) {
             raise[mode] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"ambient_raise"] error:&err];
             if (!gather[mode] || !raise[mode]) { NSLog(@"Pipeline failed %@", err); return 1; }
         }
-        if (((profile || groups) && raise[1].maxTotalThreadsPerThreadgroup < 1024) ||
-            ((cached || occlusion) && MIN(raise[0].maxTotalThreadsPerThreadgroup, raise[1].maxTotalThreadsPerThreadgroup) < 1024)) {
+        if (((profile || groups || cached) && raise[1].maxTotalThreadsPerThreadgroup < 1024) ||
+            (cached && raise[0].maxTotalThreadsPerThreadgroup < 1024)) {
             fprintf(stderr, "32x32 exceeds the shading pipeline limit on this device\n");
             return 4;
         }
-        id<MTLBuffer> cache = nil;
-        if (occlusion) {
-            cache = [dev newBufferWithLength:160*90*sizeof(float) options:MTLResourceStorageModePrivate];
-            if (!cache) return 1;
-        }
-        id<MTLBuffer> cells = [dev newBufferWithLength:(2*CELLS+2)*16 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> cells = [dev newBufferWithLength:(2*CELLS+2+2*144)*16 options:MTLResourceStorageModeShared];
         id<MTLBuffer> points = [dev newBufferWithLength:POINT_FLOATS*4 options:MTLResourceStorageModeShared];
         id<MTLBuffer> sampleZ = (cached || profile) ? [dev newBufferWithLength:160*90*sizeof(float) options:MTLResourceStorageModePrivate] : nil;
         if ((cached || profile) && !sampleZ) return 1;
+        if (cells) memset(cells.contents, 0, cells.length);
         id<MTLTexture> depth = texture(dev, MTLPixelFormatR32Float);
         id<MTLTexture> light = texture(dev, MTLPixelFormatR32Uint);
         if (!cells || !points || !depth || !light || !queue) return 1;
@@ -133,7 +127,6 @@ int main(void) {
                 if (cached || (profile && m)) [e setBuffer:sampleZ offset:0 atIndex:3];
                 [e setBuffer:cells offset:0 atIndex:0];
                 [e setBuffer:points offset:0 atIndex:1];
-                if (cache) [e setBuffer:cache offset:0 atIndex:3];
                 [e setBytes:s length:sizeof s atIndex:2];
                 [e setTexture:depth atIndex:1];
                 for (int n = 0; n < COPIES; n++)
@@ -162,11 +155,10 @@ int main(void) {
                 }
                 [e setBuffer:cells offset:0 atIndex:0];
                 [e setBuffer:points offset:0 atIndex:1];
-                if (cache) [e setBuffer:cache offset:0 atIndex:3];
                 [e setBytes:s length:sizeof s atIndex:2];
                 [e setTexture:light atIndex:0];
                 [e setTexture:depth atIndex:1];
-                int side = occlusion || cached || ((groups || profile) && m) ? 32 : 8;
+                int side = cached || ((groups || profile) && m) ? 32 : 8;
                 [e dispatchThreadgroups:MTLSizeMake((W+side-1)/side,(H+side-1)/side,1)
                     threadsPerThreadgroup:MTLSizeMake(side,side,1)];
                 [e endEncoding];

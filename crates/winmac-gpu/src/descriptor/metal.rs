@@ -1752,40 +1752,91 @@ pub(crate) fn forgotten() -> u64 {
     FORGOTTEN.load(Ordering::Relaxed)
 }
 
-/// Wrap instance `wrap_id` is gone: every slot still made from it is null
-/// until made again (a typed view's texture buffer and the wrap's GPU
-/// addresses are gone).
-fn forget_uses(wrap_id: u64) {
-    let Some(list) = use_shard(wrap_id).lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|u| u.remove(&wrap_id)) else {
-        return;
-    };
+/// Wrap instances in `wrap_ids` are gone: every slot still made from any of
+/// them is made null until rebuilt. Locks each touched `USES` shard at most
+/// once, locks `LIVE` at most once (and skips it entirely when none of the
+/// wraps had recorded uses), scans each affected 1,024-slot chunk once, and
+/// locks each heap's `forgotten` queue once. Returns `true` if at least one
+/// descriptor slot was actually forgotten.
+fn forget_uses_batch(wrap_ids: &[u64]) -> bool {
+    if wrap_ids.is_empty() {
+        return false;
+    }
+    let mut by_shard: Vec<(usize, u64)> = wrap_ids.iter().map(|&id| ((id as usize) & (USE_SHARDS - 1), id)).collect();
+    by_shard.sort_unstable();
+    by_shard.dedup();
+    let mut used_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut chunks_by_heap: HashMap<usize, Vec<u32>> = HashMap::new();
+    let mut i = 0usize;
+    while i < by_shard.len() {
+        let shard = by_shard[i].0;
+        let mut j = i + 1;
+        while j < by_shard.len() && by_shard[j].0 == shard {
+            j += 1;
+        }
+        let mut guard = USES[shard].lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(u) = guard.as_mut() {
+            for &(_, wrap_id) in &by_shard[i..j] {
+                if let Some(list) = u.remove(&wrap_id) {
+                    used_ids.insert(wrap_id);
+                    for (heap, chunk) in list {
+                        chunks_by_heap.entry(heap).or_default().push(chunk);
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+    if used_ids.is_empty() {
+        return false;
+    }
     let heaps: HashMap<usize, Arc<MetalHeap>> = {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
         live.iter().flatten().filter_map(|(&addr, w)| Some((addr, w.upgrade()?))).collect()
     };
     let default_stand = stand_in(0).unwrap_or(0);
-    for (heap, chunk) in list {
+    let mut total_forgotten = 0u64;
+    for (heap, mut chunks) in chunks_by_heap {
         let Some(h) = heaps.get(&heap) else {
             continue;
         };
-        let first = (chunk as usize) << WRAP_CHUNK_SHIFT;
-        let last = ((chunk as usize + 1) << WRAP_CHUNK_SHIFT).min(h.count as usize);
+        chunks.sort_unstable();
+        chunks.dedup();
         let mut added = Vec::new();
-        for slot in first..last {
-            if h.slot_wraps[slot].load(Ordering::Relaxed) == wrap_id {
-                h.slot_wraps[slot].store(0, Ordering::Relaxed);
-                h.show_shadow(slot, None);
-                h.keys[slot].store(FORGOTTEN_KEY, Ordering::Release);
-                let null_view = h.slot_nulls[slot].load(Ordering::Relaxed);
-                let view = if null_view != 0 { null_view } else { default_stand };
-                h.set(slot as u32, Entry { view, ..Entry::default() }, false, None);
-                added.push(slot as u32);
+        for chunk in chunks {
+            let first = (chunk as usize) << WRAP_CHUNK_SHIFT;
+            let last = ((chunk as usize + 1) << WRAP_CHUNK_SHIFT).min(h.count as usize);
+            for slot in first..last {
+                let w = h.slot_wraps[slot].load(Ordering::Relaxed);
+                if w != 0 && used_ids.contains(&w) {
+                    h.slot_wraps[slot].store(0, Ordering::Relaxed);
+                    h.show_shadow(slot, None);
+                    h.keys[slot].store(FORGOTTEN_KEY, Ordering::Release);
+                    let null_view = h.slot_nulls[slot].load(Ordering::Relaxed);
+                    let view = if null_view != 0 { null_view } else { default_stand };
+                    h.set(slot as u32, Entry { view, ..Entry::default() }, false, None);
+                    if let Some((_, addresses, _)) = &h.memory {
+                        // SAFETY: view addresses hold 16 bytes per slot (`slot < h.count`).
+                        unsafe { addresses.at.cast::<[u32; 4]>().add(slot).write([0; 4]) };
+                    }
+                    if let Some(strides) = &h.strides {
+                        // SAFETY: stride table holds a dword per slot (`slot < h.count`).
+                        unsafe { strides.at.cast::<u32>().add(slot).write(0) };
+                    }
+                    added.push(slot as u32);
+                }
             }
         }
         if !added.is_empty() {
-            FORGOTTEN.fetch_add(added.len() as u64, Ordering::Relaxed);
+            total_forgotten += added.len() as u64;
             h.forgotten.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&added);
         }
+    }
+    if total_forgotten > 0 {
+        FORGOTTEN.fetch_add(total_forgotten, Ordering::Relaxed);
+        true
+    } else {
+        false
     }
 }
 
@@ -2628,6 +2679,10 @@ fn texture_entry_of(
             let kind = match dimension {
                 2 => 2,
                 3 => 3,
+                // 16-bit depth-map compute copies write via RWTexture2DArray (`write_texture_2d_array`),
+                // which silently drops writes on Apple GPUs when bound to `MTLTextureType2D`
+                // even when the title passes `D3D12_UAV_DIMENSION_TEXTURE2D` for 1-slice targets.
+                4 if plane == 0 && matches!(t.console_format, 53 | 55) => 3,
                 4 => 2,
                 5 => 3,
                 _ => pt.kind,
@@ -2809,7 +2864,7 @@ fn buffer_view(at: u64, len: u64, desc: Option<&[u32; 10]>, unordered: bool, met
                 // Cut short: the slot is made again when the rest arrives.
                 meta.missed_va = cut_waits_on(at + offset, size);
             }
-            Entry { gpu: p.gpu, view: 0, metadata: size.min(p.left as u64) & 0xffff_ffff }
+            Entry { gpu: p.gpu, view: 0, metadata: size.min(p.left as u64).min(u64::from(u32::MAX)) }
         }
         None => {
             if at + offset != 0 {
@@ -3720,41 +3775,72 @@ fn typed_view(
     Ok(v.resource_id)
 }
 
+/// Wrap instances in `wrap_ids` are released (`crate::metal::memory`): slots
+/// made from any of them are made null in a single batched pass, and their
+/// typed/shadowed views are removed and returned to be buried once in-flight
+/// GPU work finishes. Returns `(views, any_slots_forgotten)`.
+pub(crate) fn wrap_gone_batch(wrap_ids: &[u64]) -> (Vec<Handle>, bool) {
+    if wrap_ids.is_empty() {
+        return (Vec::new(), false);
+    }
+    let any_forgotten = forget_uses_batch(wrap_ids);
+    let mut views = Vec::new();
+    let mut by_shard: Vec<(usize, u64)> = wrap_ids.iter().map(|&id| ((id as usize) & (TYPED_SHARDS - 1), id)).collect();
+    by_shard.sort_unstable();
+    by_shard.dedup();
+    let mut i = 0usize;
+    while i < by_shard.len() {
+        let shard = by_shard[i].0;
+        let mut j = i + 1;
+        while j < by_shard.len() && by_shard[j].0 == shard {
+            j += 1;
+        }
+        let mut guard = TYPED[shard].write().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = guard.as_mut() {
+            for &(_, wrap_id) in &by_shard[i..j] {
+                if let Some(removed) = m.remove(&wrap_id) {
+                    views.extend(removed.into_values().map(|(view, _)| view));
+                }
+            }
+        }
+        i = j;
+    }
+    // The generation moves under the write lock, so a refresh's plan never holds a shadow that has gone.
+    if SHADOW_TYPED_COUNT.load(Ordering::Relaxed) != 0 {
+        let removed_maps: Vec<_> = {
+            let mut guard = SHADOW_TYPED.write().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            if let Some(m) = guard.as_mut() {
+                for &(_, wrap_id) in &by_shard {
+                    if let Some(removed) = m.remove(&wrap_id) {
+                        out.push(removed);
+                    }
+                }
+                if !out.is_empty() {
+                    SHADOW_GENERATION.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            out
+        };
+        for removed in removed_maps {
+            SHADOW_TYPED_COUNT.fetch_sub(removed.len(), Ordering::Relaxed);
+            for s in removed.into_values() {
+                SHADOW_TYPED_BYTES[0].fetch_sub(s.alloc_bytes, Ordering::Relaxed);
+                SHADOW_TYPED_BYTES[1].fetch_sub(s.data_bytes, Ordering::Relaxed);
+                views.push(s.view_handle);
+                views.extend(shadow_buf_gone(s.buf));
+            }
+        }
+    }
+    (views, any_forgotten)
+}
+
 /// Wrap instance `wrap_id` is released (`crate::metal::memory`): the slots
 /// made from it are made null, and its typed views are removed in O(1) and
 /// returned to be buried once in-flight GPU work finishes.
+#[cfg(test)]
 pub(crate) fn wrap_gone(wrap_id: u64) -> Vec<Handle> {
-    forget_uses(wrap_id);
-    let mut views = Vec::new();
-    if let Some(removed) = typed_shard(wrap_id)
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-        .and_then(|m| m.remove(&wrap_id))
-    {
-        views.extend(removed.into_values().map(|(view, _)| view));
-    }
-    // The generation moves under the write lock, so a refresh's plan never holds a shadow that has gone.
-    let removed = (SHADOW_TYPED_COUNT.load(Ordering::Relaxed) != 0)
-        .then(|| {
-            let mut guard = SHADOW_TYPED.write().unwrap_or_else(|e| e.into_inner());
-            let removed = guard.as_mut().and_then(|m| m.remove(&wrap_id));
-            if removed.is_some() {
-                SHADOW_GENERATION.fetch_add(1, Ordering::Relaxed);
-            }
-            removed
-        })
-        .flatten();
-    if let Some(removed) = removed {
-        SHADOW_TYPED_COUNT.fetch_sub(removed.len(), Ordering::Relaxed);
-        for s in removed.into_values() {
-            SHADOW_TYPED_BYTES[0].fetch_sub(s.alloc_bytes, Ordering::Relaxed);
-            SHADOW_TYPED_BYTES[1].fetch_sub(s.data_bytes, Ordering::Relaxed);
-            views.push(s.view_handle);
-            views.extend(shadow_buf_gone(s.buf));
-        }
-    }
-    views
+    wrap_gone_batch(&[wrap_id]).0
 }
 
 /// `WINMAC_METAL_CUT_WAITS=0` turns it off. A
@@ -3802,7 +3888,7 @@ fn buffer(address: u64, size: u64, meta: &mut SlotMeta) -> Entry {
                 // Cut short: the slot is made again when the rest arrives.
                 meta.missed_va = cut_waits_on(address, size);
             }
-            Entry { gpu: p.gpu, view, metadata: size.min(p.left as u64) & 0xffff_ffff }
+            Entry { gpu: p.gpu, view, metadata: size.min(p.left as u64).min(u64::from(u32::MAX)) }
         }
         None => {
             if address != 0 {
@@ -3948,7 +4034,13 @@ fn sampler_args(w: &[u32; 13]) -> SamplerArgs {
     let filter = w[0];
     let linear = |bit: u32| u64::from(filter >> bit & 1);
     let anisotropic = filter & 0x40 != 0;
-    let comparison = filter & 0x180 == 0x80;
+    let reduction_kind = (filter >> 7) & 3;
+    let comparison = reduction_kind == 1;
+    let reduction = match reduction_kind {
+        2 => 1, // MTLSamplerReductionModeMinimum
+        3 => 2, // MTLSamplerReductionModeMaximum
+        _ => 0, // MTLSamplerReductionModeWeightedAverage
+    };
     // D3D12 address modes (wrap 1, mirror 2, clamp 3, border 4, mirror
     // once 5) as Metal's.
     let address = |m: u32| match m {
@@ -3969,15 +4061,41 @@ fn sampler_args(w: &[u32; 13]) -> SamplerArgs {
     } else {
         0
     };
+    let min = if anisotropic { 1 } else { linear(4) };
+    let mag = if anisotropic { 1 } else { linear(2) };
+    // Metal: not mipmapped 0, nearest 1, linear 2.
+    let mut mip = 1 + linear(0);
+    // Metal ignores MTLSamplerReductionMode when mipFilter is Nearest/NotMipmapped
+    // or min/mag is Nearest. Promote linear min/mag reduction samplers (e.g.
+    // D3D12_FILTER_MINIMUM_MIN_MAG_LINEAR_MIP_POINT = 0x114) to Linear mipFilter
+    // so integer-LOD depth-pyramid reads honor hardware min/max reduction.
+    let promoted_mip = reduction != 0 && min == 1 && mag == 1 && mip != 2;
+    if promoted_mip {
+        mip = 2;
+    }
+    if reduction != 0 {
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+            tracing::info!(
+                filter = format_args!("{filter:#x}"),
+                reduction,
+                min,
+                mag,
+                mip,
+                promoted_mip,
+                "metal: min/max reduction sampler"
+            );
+        }
+    }
     SamplerArgs {
-        min: if anisotropic { 1 } else { linear(4) },
-        mag: if anisotropic { 1 } else { linear(2) },
-        // Metal: not mipmapped 0, nearest 1, linear 2.
-        mip: 1 + linear(0),
+        min,
+        mag,
+        mip,
         u: address(w[1]),
         v: address(w[2]),
         w: address(w[3]),
         compare: if comparison { crate::pipeline::metal::compare(windows::Win32::Graphics::Direct3D12::D3D12_COMPARISON_FUNC(w[6] as i32)) } else { 0 },
+        reduction,
         anisotropy: if anisotropic { u64::from(w[5].clamp(1, 16)) } else { 1 },
         lod_min: u64::from(w[11]),
         lod_max: u64::from(w[12]),
@@ -3990,6 +4108,39 @@ fn sampler_args(w: &[u32; 13]) -> SamplerArgs {
 #[cfg(test)]
 mod tests {
     use super::keeps_level_set;
+
+    #[test]
+    fn sampler_args_maps_reduction_modes() {
+        let mut w = [0u32; 13];
+        w[6] = 4; // D3D12_COMPARISON_FUNC_LESS_EQUAL -> MTLCompareFunctionLessEqual (3)
+        w[0] = 0x15; // standard linear
+        let std = super::sampler_args(&w);
+        assert_eq!((std.reduction, std.compare), (0, 0));
+
+        w[0] = 0x95; // comparison linear
+        let cmp = super::sampler_args(&w);
+        assert_eq!((cmp.reduction, cmp.compare), (0, 3));
+
+        w[0] = 0x115; // minimum reduction linear
+        let min = super::sampler_args(&w);
+        assert_eq!((min.reduction, min.compare), (1, 0));
+
+        w[0] = 0x195; // maximum reduction linear
+        let max = super::sampler_args(&w);
+        assert_eq!((max.reduction, max.compare, max.mip), (2, 0, 2));
+
+        w[0] = 0x114; // minimum reduction linear with point mip -> promoted to linear mip
+        let min_pt = super::sampler_args(&w);
+        assert_eq!((min_pt.reduction, min_pt.mip), (1, 2));
+
+        w[0] = 0x194; // maximum reduction linear with point mip -> promoted to linear mip
+        let max_pt = super::sampler_args(&w);
+        assert_eq!((max_pt.reduction, max_pt.mip), (2, 2));
+
+        w[0] = 0x14; // standard linear with point mip -> stays nearest mip
+        let std_pt = super::sampler_args(&w);
+        assert_eq!((std_pt.reduction, std_pt.mip), (0, 1));
+    }
 
     /// B8G8R8X8 textures (88, typeless 92, sRGB 93) are kept as BGRA8, whose fourth byte is not alpha:
     /// a shader view reads one there, as D3D12 does, also through a mapping that moves alpha.
@@ -5191,5 +5342,13 @@ mod tests {
         drop(h);
         let late = LATE.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!late.iter().any(|e| e.0 == at), "no entry is left for a heap made at its address");
+    }
+
+    #[test]
+    fn wrap_gone_batch_returns_false_when_unused() {
+        let (views, forgotten) = wrap_gone_batch(&[]);
+        assert!(views.is_empty() && !forgotten);
+        let (views, forgotten) = wrap_gone_batch(&[u64::MAX - 101, u64::MAX - 102, u64::MAX - 101]);
+        assert!(views.is_empty() && !forgotten);
     }
 }

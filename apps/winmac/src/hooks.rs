@@ -297,6 +297,8 @@ fn balanced_render_dimensions() {
 #[test]
 fn render_percent_is_bounded_and_grid_aligned() {
     assert_eq!(render_percent("balanced"), Some(58));
+    let half = render_percent("50%").unwrap();
+    assert_eq!((scaled_side(1280, half), scaled_side(720, half)), (640, 368));
     for invalid in ["quality", "49%", "67%", "65", "0.65", ""] {
         assert_eq!(render_percent(invalid), None);
     }

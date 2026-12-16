@@ -73,7 +73,8 @@ d WINMAC_ASYNC_SUBMIT 1;          d WINMAC_ASYNC_PREWARM 1
 d WINMAC_ASYNC_HEAP_SYNC 1;       d WINMAC_ASYNC_SIGNALS 1
 d WINMAC_ASYNC_SETTLE_ALL 1;      d WINMAC_ALIAS_BUFFERS 1
 d WINMAC_CENSUS_FAST 1;           d WINMAC_CENSUS_BATCH 1
-d WINMAC_SHADER_OPT 64;           d WINMAC_AMBIENT_FLOOR 0.1
+d WINMAC_SHADER_OPT 64;           d WINMAC_AMBIENT_FLOOR 0.22
+d WINMAC_AMBIENT_SETTLE 800,12
 d WINMAC_PLACED_TWIN 1;           d WINMAC_AMBIENT_REFLECT_FLOOR 0.15
 d WINMAC_SKIP_PIPELINES '';      d WINMAC_HALVES_WHOLE_WAVE 1
 d WINMAC_ALPHA_LIGHT 0;          d WINMAC_RAY_SKIP activate,shadow
@@ -161,6 +162,10 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # Entries of buffer views (constant, table and placed) are kept by record on each recording thread while no wrap
   # moves, in place of being made again for every use. 0 turns it off.
   d WINMAC_METAL_BUFFER_CACHE 1
+  # Route lookups and GPU page-table entries inside multi-wrap owned spans through the canonical owned MTLBuffer
+  # so sub-allocations inside a coalesced span do not see stale single-wrap addresses (fixes close-up foliage and
+  # geometry popping in and out). Uses a lock-free 2 MiB region bitmap and batched wrap drain. 0 turns it off.
+  d WINMAC_METAL_CANONICAL_SPANS 1
   # Commit before meshlet culling reads the indirect group count. Waiting as well can
   # stop distant scenery blinking on M3 Max, but costs frame time on M5 Pro.
   # An explicit WINMAC_DRAIN_BEFORE (including empty) takes precedence.
@@ -222,6 +227,9 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # winmac.sh does; unsigned it falls back to MetalFX spatial. 0 gives the title's own upscaler back; spatial and
   # bilinear are the others.
   d WINMAC_FIDELITYFX_METALFX temporal
+  # Let MetalFX compute per-frame exposure from the HDR scene so bright noon skies do not clip and daytime shade keeps
+  # its contrast (safe now that ambient_keep and ambient_hold sanitize outlier radiance spikes). 0 restores fixed 1.0.
+  d WINMAC_METALFX_AUTO_EXPOSURE 1
   # MetalFX frame interpolation: a frame made between every two the title presents, from the temporal upscale's depth and
   # motion vectors (macOS 26 or later; needs WINMAC_FIDELITYFX_METALFX=temporal). A fast pan shows streaks at the edge of
   # made frames, and the real frame is shown half a frame later. 0 turns it off.
@@ -252,7 +260,11 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # makes the in-between frame from motion and keeps the HUD: the bridge takes it on Apple family 10 GPUs only and
   # uses MetalFX interpolation elsewhere. Edge repairs depth and motion boundaries while projection falls back to
   # MetalFX in fast motion (it needs the guard above). 0 turns each off.
-  d WINMAC_METALFX_FG_SPACING 1
+  # Spacing is on by default only on Apple family 10, where it was measured with projection. On an M4 Max (family 9,
+  # MetalFX interpolation, #250) it held pacing at 50 ms / 20 fps for a whole session with 34.9 ms frames otherwise;
+  # other GPUs keep it off unless WINMAC_METALFX_FG_SPACING=1 is set.
+  fg_family=$("$(dirname "$0")/../../target/metal/gpu-family" 2> /dev/null) || fg_family=0
+  if [ "$fg_family" = 1010 ]; then d WINMAC_METALFX_FG_SPACING 1; else d WINMAC_METALFX_FG_SPACING 0; fi
   d WINMAC_METALFX_FG_PROJECT 1
   d WINMAC_METALFX_FG_EDGE 1
   # A block of title memory is guarded and opened under the lock of its 4 MiB stripe instead of one guard lock held across
